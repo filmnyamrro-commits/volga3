@@ -1,0 +1,8 @@
+{
+  "name": "Silly Science Cat Volga",
+  "description": "A colorful pastel science board game with 50 winding laboratory spaces, science quizzes, animated SillyCat skins, and playful sound effects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

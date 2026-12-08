@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Fredoka', ui-rounded, system-ui, sans-serif;
+    --font-body: 'Nunito', ui-sans-serif, system-ui, sans-serif;
+  }
+
+  body {
+    font-family: var(--font-body);
+    color: #241645;
+    background-color: #f4f1ff;
+    margin: 0;
+    padding: 0;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+@keyframes floatBubble {
+  0%, 100% {
+    transform: translateY(0px) translateX(0px) scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translateY(-18px) translateX(6px) scale(1.06);
+    opacity: 0.9;
+  }
+}
+
+@keyframes twinkleStar {
+  0%, 100% {
+    transform: scale(0.85) rotate(0deg);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.15) rotate(12deg);
+    opacity: 0.95;
+  }
+}
+
+@keyframes slowOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes raySpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-float-bubble {
+  animation: floatBubble 5.5s ease-in-out infinite;
+}
+
+.animate-twinkle {
+  animation: twinkleStar 3.4s ease-in-out infinite;
+}
+
+.animate-orbit {
+  animation: slowOrbit 22s linear infinite;
+}
+
+.animate-ray-spin {
+  animation: raySpin 16s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-bubble,
+  .animate-twinkle,
+  .animate-orbit,
+  .animate-ray-spin {
+    animation: none !important;
+  }
+}
