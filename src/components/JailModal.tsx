@@ -10,6 +10,8 @@ interface JailModalProps {
   mode: 'CAUGHT' | 'TURN';
   player: PlayerState;
   trapTitle?: string;
+  canInteract?: boolean;
+  onRollFairDie?: () => number;
   onAcknowledgeCaught: () => void;
   onRollEscapeResult: (roll: number, escaped: boolean) => void;
   onTryQuizEscape: () => void;
@@ -54,13 +56,15 @@ export const JailModal: React.FC<JailModalProps> = ({
   mode,
   player,
   trapTitle = 'Lab Jail Trap!',
+  canInteract = true,
+  onRollFairDie,
   onAcknowledgeCaught,
   onRollEscapeResult,
   onTryQuizEscape,
   onPayStarBail,
 }) => {
   const [rolling, setRolling] = useState(false);
-  const [escapeDie, setEscapeDie] = useState<number>(6);
+  const [escapeDie, setEscapeDie] = useState<number>(1);
   const [rollOutcome, setRollOutcome] = useState<{
     roll: number;
     escaped: boolean;
@@ -69,7 +73,7 @@ export const JailModal: React.FC<JailModalProps> = ({
   const canAffordBail = player.starsThisGame >= 2;
 
   const handleRollToEscape = async () => {
-    if (rolling || rollOutcome) return;
+    if (!canInteract || rolling || rollOutcome) return;
     soundEngine.playClick();
     setRolling(true);
 
@@ -79,7 +83,7 @@ export const JailModal: React.FC<JailModalProps> = ({
       await new Promise((r) => window.setTimeout(r, 75));
     }
 
-    const finalRoll = Math.floor(Math.random() * 6) + 1;
+    const finalRoll = onRollFairDie ? onRollFairDie() : Math.floor(Math.random() * 6) + 1;
     const escaped = finalRoll >= 4;
     setEscapeDie(finalRoll);
     setRolling(false);
@@ -132,10 +136,15 @@ export const JailModal: React.FC<JailModalProps> = ({
 
           <button
             type="button"
+            disabled={!canInteract}
             onClick={onAcknowledgeCaught}
-            className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-display text-lg font-bold border-b-4 border-indigo-950 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400"
+            className={`w-full min-h-[48px] rounded-2xl font-display text-lg font-bold border-b-4 transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400 ${
+              canInteract
+                ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white border-indigo-950 hover:brightness-105 active:translate-y-0.5 cursor-pointer'
+                : 'bg-slate-200 text-slate-500 border-slate-300 cursor-not-allowed'
+            }`}
           >
-            Oh No! Head to Bubble Jail
+            {canInteract ? 'Oh No! Head to Bubble Jail' : `Waiting for ${player.name}...`}
           </button>
         </motion.div>
       </div>
@@ -232,7 +241,11 @@ export const JailModal: React.FC<JailModalProps> = ({
             </div>
           </div>
 
-          {rollOutcome ? (
+          {!canInteract ? (
+            <div className="rounded-2xl bg-indigo-50 border-2 border-indigo-200 px-4 py-3 text-center text-sm font-extrabold text-indigo-900">
+              Waiting for {player.name} to make a Bubble Jail breakout move...
+            </div>
+          ) : rollOutcome ? (
             <button
               type="button"
               onClick={() => onRollEscapeResult(rollOutcome.roll, rollOutcome.escaped)}

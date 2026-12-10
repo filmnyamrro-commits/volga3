@@ -13,6 +13,7 @@ interface VictoryModalProps {
     isDuplicate: boolean;
     bonusStars: number;
   } | null;
+  canPlayAgain?: boolean;
   onPlayAgain: () => void;
   onOpenWardrobe: () => void;
 }
@@ -30,6 +31,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   winner,
   turnCount,
   rewardDrop = null,
+  canPlayAgain = true,
   onPlayAgain,
   onOpenWardrobe,
 }) => {
@@ -139,11 +141,16 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
         <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
           <button
             type="button"
+            disabled={!canPlayAgain}
             onClick={onPlayAgain}
-            className="flex-1 min-h-[48px] rounded-2xl bg-gradient-to-r from-violet-600 to-pink-500 text-white font-display font-bold text-base border-b-4 border-purple-900 flex items-center justify-center gap-2 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-purple-400"
+            className={`flex-1 min-h-[48px] rounded-2xl font-display font-bold text-base border-b-4 flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-purple-400 ${
+              canPlayAgain
+                ? 'bg-gradient-to-r from-violet-600 to-pink-500 text-white border-purple-900 hover:brightness-105 active:translate-y-0.5 cursor-pointer'
+                : 'bg-slate-200 text-slate-500 border-slate-300 cursor-not-allowed'
+            }`}
           >
             <RotateCcw className="w-4 h-4" />
-            <span>Play Again</span>
+            <span>{canPlayAgain ? 'Play Again' : 'Waiting for Host...'}</span>
           </button>
           <button
             type="button"

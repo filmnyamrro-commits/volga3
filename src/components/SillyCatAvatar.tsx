@@ -483,6 +483,67 @@ export const SillyCatAvatar: React.FC<SillyCatAvatarProps> = ({
             />
           </g>
         )}
+
+        {!isBot && skin.hatType === 'kpopHeadset' && (
+          <g>
+            {/* Pastel Idol Headband */}
+            <path
+              d="M27 56c1-21 15-31 33-31s32 10 33 31"
+              fill="none"
+              stroke="#5EEAD4"
+              strokeWidth="4.2"
+              strokeLinecap="round"
+            />
+            <path
+              d="M32 45c7-13 17-19 28-19s21 6 28 19"
+              fill="none"
+              stroke="#F472B6"
+              strokeWidth="1.8"
+              strokeDasharray="4 4"
+              strokeLinecap="round"
+            />
+            {/* Glowing Idol Earpiece on Right Cheek */}
+            <rect
+              x="89"
+              y="47"
+              width="10"
+              height="19"
+              rx="5"
+              fill="#22D3EE"
+              stroke="#120E1D"
+              strokeWidth="2.2"
+            />
+            <circle cx="94" cy="56.5" r="2.6" fill="#F472B6" />
+            {/* Sleek Stage Mic Arm (stays clear of smooth mouthless face) */}
+            <path
+              d="M92 64c-3 8-9 12-16 13"
+              fill="none"
+              stroke="#120E1D"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+            />
+            <ellipse
+              cx="74"
+              cy="77"
+              rx="4"
+              ry="2.8"
+              fill="#F472B6"
+              stroke="#120E1D"
+              strokeWidth="1.6"
+            />
+            {/* Stage Star & Heart Sparkles */}
+            <path
+              d="M22 20c0-2.4 2.2-3.8 4-2.2 1.8-1.6 4-.2 4 2.2 0 3.2-4 5.8-4 5.8s-4-2.6-4-5.8Z"
+              fill="#F472B6"
+              stroke="#120E1D"
+              strokeWidth="1.4"
+            />
+            <path
+              d="M96 20l1.4 2.8 2.8 1.4-2.8 1.4-1.4 2.8-1.4-2.8-2.8-1.4 2.8-1.4Z"
+              fill="#FDE047"
+            />
+          </g>
+        )}
       </svg>
     </motion.div>
   );

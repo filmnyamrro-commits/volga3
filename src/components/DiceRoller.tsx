@@ -9,6 +9,7 @@ interface DiceRollerProps {
   isRolling: boolean;
   phase: GamePhase;
   currentPlayer: PlayerState;
+  isMyTurn?: boolean;
   onRoll: () => void;
 }
 
@@ -51,9 +52,10 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
   isRolling,
   phase,
   currentPlayer,
+  isMyTurn = true,
   onRoll,
 }) => {
-  const canRoll = phase === 'IDLE' && !currentPlayer.isBot;
+  const canRoll = phase === 'IDLE' && !currentPlayer.isBot && isMyTurn;
   const pips = PIP_POSITIONS[diceValue] ?? PIP_POSITIONS[1];
 
   const statusLabel =
@@ -69,6 +71,10 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
       ? 'Answer the Science Quiz!'
       : phase === 'EVENT'
       ? 'Lab Surprise!'
+      : phase === 'CARD_DRAW'
+      ? 'Lab Card Drawn!'
+      : phase === 'CARD_TARGET'
+      ? 'Pick Card Target!'
       : phase === 'JAIL_CAUGHT'
       ? 'Caught in Lab Jail!'
       : phase === 'JAIL_TURN'
@@ -157,6 +163,8 @@ export const DiceRoller: React.FC<DiceRollerProps> = ({
             ? 'Hopping...'
             : currentPlayer.isBot
             ? 'Bot Turn...'
+            : !isMyTurn
+            ? `Waiting for ${currentPlayer.name}...`
             : phase !== 'IDLE'
             ? 'Wait...'
             : 'Roll Lab Dice!'}

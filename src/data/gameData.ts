@@ -1,6 +1,8 @@
 import {
   BoardTile,
   CatSkin,
+  LabCard,
+  LabCardId,
   MysteryOutcome,
   PastelPalette,
   PlayerColorKey,
@@ -125,7 +127,7 @@ const TILE_TITLES: Record<number, { title: string; icon: ScienceIconId; type?: T
   4: { title: 'Atom Quiz!', icon: 'atom', type: 'QUIZ', subtitle: 'Quiz +2★' },
   5: { title: 'Tiny Lens', icon: 'microscope' },
   6: { title: 'Rocket Boost', icon: 'rocket', type: 'BOOST', delta: 2, subtitle: '+2 Spaces' },
-  7: { title: 'Crystal Shelf', icon: 'crystal' },
+  7: { title: 'Card Deck!', icon: 'card', type: 'CARD', subtitle: 'Draw Card' },
   8: { title: 'Mystery Flask', icon: 'flask', type: 'MYSTERY', subtitle: 'Surprise!' },
   9: { title: 'Planet Quiz!', icon: 'planet', type: 'QUIZ', subtitle: 'Quiz +2★' },
   10: { title: 'Gear Turn', icon: 'gear' },
@@ -136,7 +138,7 @@ const TILE_TITLES: Record<number, { title: string; icon: ScienceIconId; type?: T
   15: { title: 'Bubble Jail', icon: 'jail', type: 'JAIL', subtitle: 'Jail Cell' },
   16: { title: 'Turbo Rocket', icon: 'rocket', type: 'BOOST', delta: 3, subtitle: '+3 Spaces' },
   17: { title: 'Mystery Bubble', icon: 'atom', type: 'MYSTERY', subtitle: 'Surprise!' },
-  18: { title: 'Star Scope', icon: 'telescope' },
+  18: { title: 'Card Lab!', icon: 'card', type: 'CARD', subtitle: 'Draw Card' },
   19: { title: 'Spark Quiz!', icon: 'lightning', type: 'QUIZ', subtitle: 'Quiz +2★' },
   20: { title: 'Slime Jail Trap!', icon: 'siren', type: 'GO_TO_JAIL', subtitle: 'Go to Jail!' },
   21: { title: 'DNA Spiral', icon: 'dna' },
@@ -151,7 +153,7 @@ const TILE_TITLES: Record<number, { title: string; icon: ScienceIconId; type?: T
   30: { title: 'Clockwork Bend', icon: 'gear' },
   31: { title: 'Static Shock', icon: 'lightning' },
   32: { title: 'Gel Spill!', icon: 'petri', type: 'SPILL', delta: -3, subtitle: '-3 Spaces' },
-  33: { title: 'Moon Dust', icon: 'telescope' },
+  33: { title: 'Card Vault!', icon: 'card', type: 'CARD', subtitle: 'Draw Card' },
   34: { title: 'Earth Quiz!', icon: 'volcano', type: 'QUIZ', subtitle: 'Quiz +2★' },
   35: { title: 'Quartz Shine', icon: 'crystal' },
   36: { title: 'Hyper Thruster', icon: 'rocket', type: 'BOOST', delta: 3, subtitle: '+3 Spaces' },
@@ -163,7 +165,7 @@ const TILE_TITLES: Record<number, { title: string; icon: ScienceIconId; type?: T
   42: { title: 'Nebula Chart', icon: 'planet' },
   43: { title: 'Ion Surge', icon: 'lightning', type: 'BOOST', delta: 2, subtitle: '+2 Spaces' },
   44: { title: 'Space Quiz!', icon: 'telescope', type: 'QUIZ', subtitle: 'Quiz +2★' },
-  45: { title: 'Amber Gem', icon: 'crystal' },
+  45: { title: 'Card Surprise!', icon: 'card', type: 'CARD', subtitle: 'Draw Card' },
   46: { title: 'Mystery Elixir', icon: 'flask', type: 'MYSTERY', subtitle: 'Surprise!' },
   47: { title: 'Gene Vault', icon: 'dna' },
   48: { title: 'Final Quiz!', icon: 'microscope', type: 'QUIZ', subtitle: 'Quiz +2★' },
@@ -215,6 +217,22 @@ export const CAT_SKINS: CatSkin[] = [
     coatTrim: '#C4B5FD',
     accentColor: '#EC4899',
     hatType: 'goggles',
+  },
+  {
+    id: 'kpop_idol',
+    name: 'SillyCat K-Pop Idol',
+    title: 'K-Pop Stage Star',
+    description: 'Shines on stage with a pastel lilac idol jacket, neon cyan headset mic, and cute pink bow!',
+    rarity: 'RARE',
+    unlockCostStars: 0,
+    unlockHint: 'Bonus K-Pop Starter Skin!',
+    furColor: '#211B33',
+    furShade: '#352D52',
+    earInner: '#F9A8D4',
+    coatColor: '#F3E8FF',
+    coatTrim: '#5EEAD4',
+    accentColor: '#EC4899',
+    hatType: 'kpopHeadset',
   },
   {
     id: 'bubblegum_chemist',
@@ -845,4 +863,111 @@ export const CAT_BANTER = {
   victory: (name: string) => [
     `EUREKA!! ${name} reached Space 50 and won the Golden Beaker Trophy!`,
   ],
+  cardDraw: (name: string, cardName: string) => [
+    `Ooh, ${name} drew the "${cardName}" Lab Card! Save it for a sneaky science move!`,
+    `Meow-velous draw! ${name} picked up "${cardName}"!`,
+  ],
+  cardPushBack: (caster: string, target: string, steps: number) => [
+    `SPLASH! ${caster} hit ${target} with a card and sent them ${steps} spaces backwards!`,
+    `Whoa! ${caster} pulled ${target} ${steps} spaces back! Sneaky science!`,
+  ],
+  cardSwap: (caster: string, target: string) => [
+    `ZAP-POOF! ${caster} used Quantum Swap to switch places with ${target}!`,
+  ],
+  cardJailZap: (caster: string, target: string) => [
+    `WEE-OOO! ${caster} played Bubble Jail Zap and locked ${target} in Space 15!`,
+  ],
+  cardBoost: (caster: string, steps: number) => [
+    `WHOOSH! ${caster} fired a Turbo Jetpack card to zoom +${steps} spaces forward!`,
+  ],
 };
+
+export const MAX_HAND_CARDS = 3;
+export const CARD_BUY_COST_STARS = 3;
+
+export const LAB_CARDS: LabCard[] = [
+  {
+    id: 'slime_push',
+    name: 'Slime Push Back',
+    category: 'Sabotage',
+    shortEffect: 'Target -3 Spaces',
+    description: 'Splash slippery goo under a teammate so they slide 3 spaces backwards!',
+    effectType: 'PUSH_BACK',
+    steps: -3,
+    targetMode: 'OTHER',
+    palette: 'pink',
+    icon: 'beaker',
+  },
+  {
+    id: 'reverse_magnet',
+    name: 'Reverse Magnet',
+    category: 'Sabotage',
+    shortEffect: 'Target -5 Spaces',
+    description: 'Blast a strong magnetic pull that drags a teammate 5 spaces backwards!',
+    effectType: 'PUSH_BACK',
+    steps: -5,
+    targetMode: 'OTHER',
+    palette: 'purple',
+    icon: 'magnet',
+  },
+  {
+    id: 'star_snatcher',
+    name: 'Star Snatcher',
+    category: 'Trick',
+    shortEffect: 'Steal 2★ & -2 Spaces',
+    description: 'Borrow up to 2 Match Stars from a teammate and nudge them 2 spaces backwards!',
+    effectType: 'STEAL_AND_BACK',
+    steps: -2,
+    starsDelta: 2,
+    targetMode: 'OTHER',
+    palette: 'yellow',
+    icon: 'battery',
+  },
+  {
+    id: 'quantum_swap',
+    name: 'Quantum Swap',
+    category: 'Trick',
+    shortEffect: 'Swap Board Spaces',
+    description: 'Teleport through a pastel portal and trade board positions with any teammate!',
+    effectType: 'SWAP_POSITION',
+    targetMode: 'OTHER',
+    palette: 'cyan',
+    icon: 'atom',
+  },
+  {
+    id: 'jail_zap',
+    name: 'Bubble Jail Zap',
+    category: 'Sabotage',
+    shortEffect: 'Send Target to Jail',
+    description: 'Beam any teammate straight into Bubble Jail at Space 15!',
+    effectType: 'SEND_TO_JAIL',
+    targetMode: 'OTHER',
+    palette: 'blue',
+    icon: 'siren',
+  },
+  {
+    id: 'turbo_jetpack',
+    name: 'Turbo Jetpack',
+    category: 'Boost',
+    shortEffect: 'You +3 Spaces',
+    description: 'Ignite your fizzing rocket pack to hop yourself 3 spaces forward!',
+    effectType: 'BOOST_SELF',
+    steps: 3,
+    targetMode: 'SELF',
+    palette: 'cyan',
+    icon: 'rocket',
+  },
+];
+
+export function getLabCardById(id: LabCardId): LabCard {
+  return LAB_CARDS.find((c) => c.id === id) ?? LAB_CARDS[0];
+}
+
+export function drawRandomLabCard(preferSabotage = false): LabCard {
+  if (preferSabotage) {
+    const sabotagePool = LAB_CARDS.filter((c) => c.targetMode === 'OTHER');
+    return sabotagePool[Math.floor(Math.random() * sabotagePool.length)] ?? LAB_CARDS[0];
+  }
+  return LAB_CARDS[Math.floor(Math.random() * LAB_CARDS.length)] ?? LAB_CARDS[0];
+}
+

@@ -1,5 +1,5 @@
-import { CAT_SKINS } from '../data/gameData';
-import { PersistentProgress, PlayerCount, PlayerId, ScienceClassId } from '../types/game';
+import { CAT_SKINS, LAB_CARDS } from '../data/gameData';
+import { LabCardId, PersistentProgress, PlayerCount, PlayerId, ScienceClassId } from '../types/game';
 
 const STORAGE_KEY = 'silly_science_cat_volga_save_v2';
 
@@ -11,11 +11,13 @@ const DEFAULT_EQUIPPED_SKINS: Record<PlayerId, string> = {
   p5: 'lab_classic',
 };
 
+const STARTER_SKIN_IDS = CAT_SKINS.filter((s) => s.unlockCostStars === 0).map((s) => s.id);
+
 export const DEFAULT_PROGRESS: PersistentProgress = {
   totalStars: 0,
   totalWins: 0,
   totalQuizzesCorrect: 0,
-  unlockedSkinIds: ['lab_classic'],
+  unlockedSkinIds: STARTER_SKIN_IDS,
   equippedSkins: { ...DEFAULT_EQUIPPED_SKINS },
   selectedPlayerCount: 1,
   selectedClass: 1,
@@ -40,11 +42,11 @@ export function loadProgress(): PersistentProgress {
     const unlocked = Array.isArray(parsed.unlockedSkinIds)
       ? Array.from(
           new Set([
-            'lab_classic',
+            ...STARTER_SKIN_IDS,
             ...parsed.unlockedSkinIds.filter((id) => validSkinIds.has(id)),
           ])
         )
-      : ['lab_classic'];
+      : [...STARTER_SKIN_IDS];
 
     const equippedSkins: Record<PlayerId, string> = { ...DEFAULT_EQUIPPED_SKINS };
     (['p1', 'p2', 'p3', 'p4', 'p5'] as PlayerId[]).forEach((pid) => {
@@ -69,6 +71,7 @@ export function loadProgress(): PersistentProgress {
       ? (parsed.selectedClass as ScienceClassId)
       : 1;
 
+    const validCardIds = new Set(LAB_CARDS.map((c) => c.id));
     const activeGame =
       parsed.activeGame &&
       Array.isArray(parsed.activeGame.players) &&
@@ -83,6 +86,9 @@ export function loadProgress(): PersistentProgress {
                 typeof p.jailTurnsLeft === 'number' && p.jailTurnsLeft >= 0
                   ? p.jailTurnsLeft
                   : 0,
+              cards: Array.isArray(p.cards)
+                ? p.cards.filter((cid): cid is LabCardId => validCardIds.has(cid as LabCardId)).slice(0, 3)
+                : (['slime_push'] as LabCardId[]),
             })),
           }
         : null;

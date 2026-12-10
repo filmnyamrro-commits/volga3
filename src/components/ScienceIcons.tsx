@@ -29,6 +29,15 @@ export const ScienceIcon: React.FC<ScienceIconProps> = ({ id, className = 'w-6 h
           <path d="M14.5 7h11" stroke="#312059" strokeWidth="2.4" strokeLinecap="round" />
         </svg>
       );
+    case 'card':
+      return (
+        <svg viewBox="0 0 40 40" className={className} fill="none" aria-hidden="true">
+          <rect x="8" y="9" width="18" height="24" rx="3.5" transform="rotate(-8 17 21)" fill="#DDD6FE" stroke="#312059" strokeWidth="2" />
+          <rect x="13" y="8" width="19" height="25" rx="3.5" fill="#FDF4FF" stroke="#312059" strokeWidth="2.2" />
+          <path d="M22.5 14l1.5 3.1 3.4.5-2.5 2.4.6 3.4-3-1.6-3 1.6.6-3.4-2.5-2.4 3.4-.5 1.5-3.1Z" fill="#F472B6" stroke="#312059" strokeWidth="1.4" strokeLinejoin="round" />
+          <path d="M17 28h11" stroke="#7C3AED" strokeWidth="2.2" strokeLinecap="round" />
+        </svg>
+      );
     case 'atom':
       return (
         <svg viewBox="0 0 40 40" className={className} fill="none" aria-hidden="true">

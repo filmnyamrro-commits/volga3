@@ -130,6 +130,24 @@ class SoundEngine {
     });
   }
 
+  playCardDraw() {
+    const notes = [523.25, 659.25, 987.77];
+    notes.forEach((n, idx) => {
+      this.playTone(n, 0.11, 'sine', 0.11, idx * 0.055, n * 1.12);
+    });
+  }
+
+  playCardSabotage() {
+    this.playTone(620, 0.11, 'sawtooth', 0.08, 0, 380);
+    this.playTone(460, 0.16, 'triangle', 0.12, 0.09, 210);
+  }
+
+  playCardSwap() {
+    this.playTone(440, 0.1, 'sine', 0.11, 0, 740);
+    this.playTone(740, 0.1, 'sine', 0.11, 0.09, 480);
+    this.playTone(587.33, 0.14, 'triangle', 0.12, 0.18, 987.77);
+  }
+
   playVictory() {
     const melody = [
       { f: 523.25, t: 0, d: 0.14 },

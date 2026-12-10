@@ -9,6 +9,7 @@ interface QuizModalProps {
   playerName: string;
   playerSkinId: string;
   isJailBreakout?: boolean;
+  canInteract?: boolean;
   onComplete: (isCorrect: boolean) => void;
 }
 
@@ -17,6 +18,7 @@ export const QuizModal: React.FC<QuizModalProps> = ({
   playerName,
   playerSkinId,
   isJailBreakout = false,
+  canInteract = true,
   onComplete,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
@@ -25,7 +27,7 @@ export const QuizModal: React.FC<QuizModalProps> = ({
   const isCorrect = selectedIndex === quiz.correctIndex;
 
   const handleSelect = (idx: number) => {
-    if (isAnswered) return;
+    if (!canInteract || isAnswered) return;
     setSelectedIndex(idx);
   };
 
@@ -72,8 +74,9 @@ export const QuizModal: React.FC<QuizModalProps> = ({
               const isThisSelected = selectedIndex === idx;
               const isThisCorrect = idx === quiz.correctIndex;
 
-              let btnStyle =
-                'bg-purple-50/70 hover:bg-cyan-50 border-purple-200 hover:border-cyan-400 text-[#241645]';
+              let btnStyle = canInteract
+                ? 'bg-purple-50/70 hover:bg-cyan-50 border-purple-200 hover:border-cyan-400 text-[#241645]'
+                : 'bg-purple-50/50 border-purple-200 text-[#241645] opacity-85';
               if (isAnswered) {
                 if (isThisCorrect) {
                   btnStyle = 'bg-emerald-100 border-emerald-500 text-emerald-950';
@@ -88,9 +91,9 @@ export const QuizModal: React.FC<QuizModalProps> = ({
                 <motion.button
                   key={idx}
                   type="button"
-                  disabled={isAnswered}
+                  disabled={!canInteract || isAnswered}
                   onClick={() => handleSelect(idx)}
-                  whileTap={!isAnswered ? { scale: 0.98 } : undefined}
+                  whileTap={canInteract && !isAnswered ? { scale: 0.98 } : undefined}
                   animate={
                     isAnswered && isThisSelected && !isThisCorrect
                       ? { x: [0, -8, 8, -6, 6, 0] }
@@ -118,6 +121,12 @@ export const QuizModal: React.FC<QuizModalProps> = ({
               );
             })}
           </div>
+
+          {!canInteract && !isAnswered && (
+            <div className="rounded-2xl bg-purple-50 border-2 border-purple-200 px-4 py-3 text-center text-sm font-extrabold text-purple-800">
+              Waiting for {playerName} to answer...
+            </div>
+          )}
 
           {/* Feedback & Continue */}
           {isAnswered && (

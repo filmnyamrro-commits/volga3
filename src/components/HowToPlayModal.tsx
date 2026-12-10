@@ -38,9 +38,9 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
           <div className="flex items-start gap-3 bg-purple-50 rounded-2xl p-3 border border-purple-200">
             <ScienceIcon id="rocket" className="w-8 h-8 shrink-0" />
             <div>
-              <div className="font-display text-base text-[#241645]">1. Race to Space 50 (Up to 5 Players)</div>
+              <div className="font-display text-base text-[#241645]">1. Race to Space 50 (1 PC or Nearby PCs)</div>
               <p className="font-semibold text-xs text-slate-600 mt-0.5">
-                Play 1-Player vs. Robo-Mittens or Pass &amp; Play with 2 to 5 players! First cat to reach Space 50 wins the Golden Beaker!
+                Turn Multiplayer OFF to play 1P vs. Robo-Mittens or 2–5 players on one computer, or turn Multiplayer ON to connect nearby computers with a 4-letter Room Code!
               </p>
             </div>
           </div>
@@ -75,10 +75,20 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({ onClose }) => {
             </div>
           </div>
 
+          <div className="flex items-start gap-3 bg-fuchsia-50 rounded-2xl p-3 border border-fuchsia-200">
+            <ScienceIcon id="card" className="w-8 h-8 shrink-0" />
+            <div>
+              <div className="font-display text-base text-[#241645]">5. Play Lab Action Cards!</div>
+              <p className="font-semibold text-xs text-slate-600 mt-0.5">
+                Start with 1 card and draw more on Card spaces or for 3 Match Stars! Use cards before rolling to push teammates backwards (-3/-5), steal stars, swap spaces, or zap them to Bubble Jail!
+              </p>
+            </div>
+          </div>
+
           <div className="flex items-start gap-3 bg-yellow-50 rounded-2xl p-3 border border-yellow-200">
             <ScienceIcon id="trophy" className="w-8 h-8 shrink-0" />
             <div>
-              <div className="font-display text-base text-[#241645]">5. Win Random Skin Drops (Common, Rare &amp; Secret!)</div>
+              <div className="font-display text-base text-[#241645]">6. Win Random Skin Drops (Common, Rare &amp; Secret!)</div>
               <p className="font-semibold text-xs text-slate-600 mt-0.5">
                 Reach Space 50 first to open a Mystery Skin Capsule for a random Common, Rare, or Super Rare Secret skin! Your Science Stars and unlocked costumes save automatically!
               </p>

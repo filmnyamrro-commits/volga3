@@ -126,6 +126,10 @@ export const GameBoard: React.FC<GameBoardProps> = ({
             Mystery Lab
           </span>
           <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-sm bg-fuchsia-500 inline-block" />
+            Lab Card
+          </span>
+          <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-sm bg-indigo-600 inline-block" />
             Bubble Jail
           </span>
@@ -204,6 +208,8 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 ? 'ring-2 ring-pink-400/90'
                 : tile.type === 'MYSTERY'
                 ? 'ring-2 ring-amber-400/90'
+                : tile.type === 'CARD'
+                ? 'ring-2 ring-fuchsia-400/95 bg-gradient-to-br from-fuchsia-50 to-purple-100 border-fuchsia-300'
                 : '';
 
             return (
@@ -246,6 +252,11 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                   {tile.type === 'MYSTERY' && (
                     <span className="text-[10px] font-extrabold text-amber-700 bg-white/90 px-1 rounded">
                       ★
+                    </span>
+                  )}
+                  {tile.type === 'CARD' && (
+                    <span className="text-[8px] font-extrabold text-fuchsia-700 bg-white/95 px-1 rounded">
+                      CARD
                     </span>
                   )}
                   {tile.type === 'JAIL' && (

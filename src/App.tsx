@@ -12,12 +12,17 @@ import {
   User,
   Volume2,
   VolumeX,
+  Wifi,
 } from 'lucide-react';
 import {
   BOARD_TILES,
+  CARD_BUY_COST_STARS,
   CAT_BANTER,
   CAT_SKINS,
+  drawRandomLabCard,
+  getLabCardById,
   JAIL_SPACE_ID,
+  MAX_HAND_CARDS,
   MYSTERY_OUTCOMES,
   PLAYER_COLOR_THEMES,
   rollVictorySkinReward,
@@ -28,20 +33,34 @@ import {
   CatMood,
   CatSkin,
   GamePhase,
+  LabCard,
+  LobbyPeerInfo,
+  MultiplayerMode,
   MysteryOutcome,
+  PeerAction,
   PersistentProgress,
   PlayerColorKey,
   PlayerCount,
   PlayerId,
   PlayerState,
   QuizQuestion,
+  RoomRole,
   ScienceClassId,
+  SyncedGameState,
 } from './types/game';
 import { soundEngine } from './utils/soundEngine';
 import { loadProgress, saveProgress } from './utils/storage';
+import {
+  createHostRoom,
+  HostRoomSession,
+  joinHostRoom,
+  JoinRoomSession,
+} from './utils/multiplayerClient';
 import { LabDecorations } from './components/LabDecorations';
 import { GameBoard } from './components/GameBoard';
 import { DiceRoller } from './components/DiceRoller';
+import { CardHandPanel } from './components/CardHandPanel';
+import { CardModal } from './components/CardModal';
 import { SillyCatCompanion } from './components/SillyCatCompanion';
 import { SillyCatAvatar } from './components/SillyCatAvatar';
 import { TitleScreen } from './components/TitleScreen';
@@ -74,6 +93,7 @@ function createInitialPlayers(
         quizzesCorrect: 0,
         inJail: false,
         jailTurnsLeft: 0,
+        cards: [drawRandomLabCard(true).id],
       },
       {
         id: 'p2',
@@ -86,6 +106,7 @@ function createInitialPlayers(
         quizzesCorrect: 0,
         inJail: false,
         jailTurnsLeft: 0,
+        cards: [drawRandomLabCard(true).id],
       },
     ];
   }
@@ -103,8 +124,25 @@ function createInitialPlayers(
       quizzesCorrect: 0,
       inJail: false,
       jailTurnsLeft: 0,
+      cards: [drawRandomLabCard(true).id],
     };
   });
+}
+
+function createOnlinePlayers(peers: LobbyPeerInfo[]): PlayerState[] {
+  return peers.slice(0, 5).map((peer, idx) => ({
+    id: peer.playerId,
+    name: peer.name,
+    isBot: false,
+    colorKey: PLAYER_COLORS[idx % PLAYER_COLORS.length],
+    position: 1,
+    skinId: peer.skinId || 'lab_classic',
+    starsThisGame: 0,
+    quizzesCorrect: 0,
+    inJail: false,
+    jailTurnsLeft: 0,
+    cards: [drawRandomLabCard(true).id],
+  }));
 }
 
 function pickRandom<T>(arr: T[]): T {
@@ -148,6 +186,11 @@ export default function App() {
   const [isJailQuiz, setIsJailQuiz] = useState(false);
   const [jailTrapTitle, setJailTrapTitle] = useState('Lab Jail Trap!');
   const [activeMystery, setActiveMystery] = useState<MysteryOutcome | null>(null);
+  const [drawnCard, setDrawnCard] = useState<LabCard | null>(null);
+  const [pendingCardPlay, setPendingCardPlay] = useState<{
+    cardIndex: number;
+    card: LabCard;
+  } | null>(null);
   const [unlockedSkinModal, setUnlockedSkinModal] = useState<CatSkin | null>(null);
   const [victoryDropMeta, setVictoryDropMeta] = useState<{
     skin: CatSkin;
@@ -165,8 +208,24 @@ export default function App() {
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [showLessonSettings, setShowLessonSettings] = useState(false);
 
-  // Quiz history to avoid repeats in a session
+  // Nearby-Computer Multiplayer State (ON / OFF)
+  const [multiplayerMode, setMultiplayerMode] = useState<MultiplayerMode>('LOCAL');
+  const [roomRole, setRoomRole] = useState<RoomRole | null>(null);
+  const [roomCode, setRoomCode] = useState('');
+  const [localPlayerId, setLocalPlayerId] = useState<PlayerId | null>(null);
+  const [lobbyPeers, setLobbyPeers] = useState<LobbyPeerInfo[]>([]);
+  const [lobbyStatus, setLobbyStatus] = useState<'IDLE' | 'CREATING' | 'JOINING' | 'CONNECTED'>('IDLE');
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+
+  const hostSessionRef = useRef<HostRoomSession | null>(null);
+  const clientSessionRef = useRef<JoinRoomSession | null>(null);
+  const peerActionHandlerRef = useRef<(action: PeerAction) => void>(() => {});
+  const onlineVictoryHandledRef = useRef(false);
+
+  // Quiz history & fair per-player dice bags (prevents rigged 6 streaks)
   const askedQuizIdsRef = useRef<Set<string>>(new Set());
+  const diceBagsRef = useRef<Record<string, number[]>>({});
+  const botTurnRunningRef = useRef(false);
 
   // Async run token & timer cleanup
   const runTokenRef = useRef(0);
@@ -194,6 +253,27 @@ export default function App() {
     [scheduleTimeout]
   );
 
+  // Fair shuffled [1..6] dice bag per player so neither Bot nor human can spam 6s
+  const drawFairRoll = useCallback((playerId: PlayerId): number => {
+    let bag = diceBagsRef.current[playerId];
+    if (!bag || bag.length === 0) {
+      const fresh = [1, 2, 3, 4, 5, 6];
+      for (let i = fresh.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [fresh[i], fresh[j]] = [fresh[j], fresh[i]];
+      }
+      const lastSeen = playersRef.current.find((p) => p.id === playerId)?.lastRoll;
+      if (lastSeen === 6 && fresh[fresh.length - 1] === 6) {
+        const swapIdx = Math.floor(Math.random() * 5);
+        [fresh[fresh.length - 1], fresh[swapIdx]] = [fresh[swapIdx], fresh[fresh.length - 1]];
+      }
+      bag = fresh;
+    }
+    const rolled = bag.pop() ?? (Math.floor(Math.random() * 6) + 1);
+    diceBagsRef.current[playerId] = bag;
+    return rolled;
+  }, []);
+
   // Keep soundEngine flags synced with persistent preferences
   useEffect(() => {
     soundEngine.soundEnabled = progress.soundEnabled;
@@ -201,9 +281,10 @@ export default function App() {
     soundEngine.speechVoiceEnabled = progress.speechVoiceEnabled;
   }, [progress.soundEnabled, progress.catVoiceEnabled, progress.speechVoiceEnabled]);
 
-  // Save persistent progress whenever progress or active game changes
+  // Save persistent progress whenever progress or active local game changes
   useEffect(() => {
-    const shouldSaveActiveGame = phase !== 'TITLE' && phase !== 'VICTORY';
+    const isOnline = multiplayerMode === 'ONLINE' && roomRole !== null;
+    const shouldSaveActiveGame = !isOnline && phase !== 'TITLE' && phase !== 'VICTORY';
     const nextProgress: PersistentProgress = {
       ...progress,
       selectedPlayerCount: playerCount,
@@ -217,16 +298,31 @@ export default function App() {
             turnCount,
             lastDiceValue: diceValue,
           }
-        : phase === 'VICTORY'
+        : !isOnline && phase === 'VICTORY'
         ? null
         : progress.activeGame,
     };
     saveProgress(nextProgress);
-  }, [progress, playerCount, scienceClass, players, currentPlayerIndex, turnCount, diceValue, phase]);
+  }, [
+    progress,
+    playerCount,
+    scienceClass,
+    players,
+    currentPlayerIndex,
+    turnCount,
+    diceValue,
+    phase,
+    multiplayerMode,
+    roomRole,
+  ]);
 
-  // Cleanup timers on unmount
+  // Cleanup timers and peer sessions on unmount
   useEffect(() => {
-    return () => clearAllTimers();
+    return () => {
+      clearAllTimers();
+      hostSessionRef.current?.destroy();
+      clientSessionRef.current?.destroy();
+    };
   }, [clearAllTimers]);
 
   const catTalkTimerRef = useRef<number | null>(null);
@@ -251,13 +347,31 @@ export default function App() {
   // Refs to latest state for async sequences
   const playersRef = useRef(players);
   playersRef.current = players;
+  const currentPlayerIndexRef = useRef(currentPlayerIndex);
+  currentPlayerIndexRef.current = currentPlayerIndex;
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
   const progressRef = useRef(progress);
   progressRef.current = progress;
   const scienceClassRef = useRef(scienceClass);
   scienceClassRef.current = scienceClass;
+  const multiplayerModeRef = useRef(multiplayerMode);
+  multiplayerModeRef.current = multiplayerMode;
+  const roomRoleRef = useRef(roomRole);
+  roomRoleRef.current = roomRole;
+  const localPlayerIdRef = useRef(localPlayerId);
+  localPlayerIdRef.current = localPlayerId;
 
   const grantStarsAndDetectUnlock = useCallback(
-    (starsDelta: number, quizIncrement: number, isWin: boolean): CatSkin | null => {
+    (starsDelta: number, quizIncrement: number, isWin: boolean, forceLocalCredit = false): CatSkin | null => {
+      const isOnline = multiplayerModeRef.current === 'ONLINE' && roomRoleRef.current !== null;
+      if (isOnline && !forceLocalCredit) {
+        const activeP = playersRef.current[currentPlayerIndexRef.current];
+        if (activeP && localPlayerIdRef.current && activeP.id !== localPlayerIdRef.current) {
+          return null;
+        }
+      }
+
       const prev = progressRef.current;
       const nextStars = Math.max(0, prev.totalStars + starsDelta);
       const nextWins = prev.totalWins + (isWin ? 1 : 0);
@@ -359,10 +473,12 @@ export default function App() {
   const triggerVictory = useCallback(
     (winnerIdx: number, unlockedSkinOnTurn: CatSkin | null) => {
       const winner = playersRef.current[winnerIdx];
+      const isOnline = multiplayerModeRef.current === 'ONLINE' && roomRoleRef.current !== null;
+      const isWinnerLocal = !isOnline || winner.id === localPlayerIdRef.current;
       let totalBonusThisTurn = winner.isBot ? 0 : 5;
 
-      if (!winner.isBot) {
-        grantStarsAndDetectUnlock(5, 0, true);
+      if (!winner.isBot && isWinnerLocal) {
+        grantStarsAndDetectUnlock(5, 0, true, true);
         const drop = rollVictorySkinReward(progressRef.current.unlockedSkinIds);
 
         if (!drop.isDuplicate) {
@@ -409,6 +525,26 @@ export default function App() {
         setPendingAfterUnlock({ type: 'VICTORY', winnerIdx });
         setWinnerPlayer(updatedWinner);
         setPhase('SKIN_UNLOCK');
+        return;
+      }
+
+      if (!winner.isBot && isOnline && !isWinnerLocal) {
+        const updatedWinner: PlayerState = {
+          ...winner,
+          starsThisGame: winner.starsThisGame + totalBonusThisTurn,
+        };
+        setPlayers((prev) => {
+          const updated = [...prev];
+          updated[winnerIdx] = updatedWinner;
+          playersRef.current = updated;
+          return updated;
+        });
+        setVictoryDropMeta(null);
+        setIsVictoryUnlockFlow(false);
+        soundEngine.playVictory();
+        speakCat(pickRandom(CAT_BANTER.victory(updatedWinner.name)), 'happy', 'happy');
+        setWinnerPlayer(updatedWinner);
+        setPhase('VICTORY');
         return;
       }
 
@@ -531,7 +667,7 @@ export default function App() {
           );
           await sleep(950);
           if (runTokenRef.current !== token) return;
-          const botCorrect = Math.random() < 0.65;
+          const botCorrect = Math.random() < 0.5;
           if (botCorrect) {
             soundEngine.playCorrect();
             setPlayers((prev) => {
@@ -596,6 +732,36 @@ export default function App() {
         return;
       }
 
+      if (tile.type === 'CARD') {
+        const card = drawRandomLabCard();
+        soundEngine.playCardDraw();
+        if (activePlayer.isBot) {
+          if (activePlayer.cards.length < MAX_HAND_CARDS) {
+            setPlayers((prev) => {
+              const next = [...prev];
+              next[playerIdx] = {
+                ...next[playerIdx],
+                cards: [...next[playerIdx].cards, card.id],
+              };
+              playersRef.current = next;
+              return next;
+            });
+            speakCat(pickRandom(CAT_BANTER.cardDraw(activePlayer.name, card.name)), 'happy', 'happy');
+          } else {
+            speakCat(`Robo-Mittens landed on Card Lab, but already holds ${MAX_HAND_CARDS} cards!`, 'talking', 'curious');
+          }
+          await sleep(750);
+          if (runTokenRef.current !== token) return;
+          advanceTurn(playerIdx);
+          return;
+        }
+
+        speakCat(pickRandom(CAT_BANTER.cardDraw(activePlayer.name, card.name)), 'happy', 'happy');
+        setDrawnCard(card);
+        setPhase('CARD_DRAW');
+        return;
+      }
+
       if (tile.type === 'JAIL') {
         speakCat(pickRandom(CAT_BANTER.jailVisiting), 'happy', 'curious');
         await sleep(500);
@@ -653,9 +819,17 @@ export default function App() {
       }
 
       if (runTokenRef.current !== token) return;
-      const finalRoll = Math.floor(Math.random() * 6) + 1;
+      const finalRoll = drawFairRoll(activePlayer.id);
       setDiceValue(finalRoll);
       setIsRolling(false);
+      setPlayers((prev) => {
+        const next = [...prev];
+        if (next[playerIdx]) {
+          next[playerIdx] = { ...next[playerIdx], lastRoll: finalRoll };
+        }
+        playersRef.current = next;
+        return next;
+      });
       soundEngine.playDiceLand();
       speakCat(
         pickRandom(CAT_BANTER.rolled(activePlayer.name, finalRoll)),
@@ -675,81 +849,311 @@ export default function App() {
 
       await resolveTileEffect(playerIdx, landedPos, token);
     },
-    [animateStepMove, resolveTileEffect, sleep, speakCat]
+    [animateStepMove, drawFairRoll, resolveTileEffect, sleep, speakCat]
   );
 
-  // Trigger Bot turn automatically (including Bot Jail Breakout!)
+  const executeLabCard = useCallback(
+    async (
+      casterIdx: number,
+      cardIndex: number,
+      targetIdx: number | null
+    ): Promise<boolean> => {
+      const token = runTokenRef.current;
+      const caster = playersRef.current[casterIdx];
+      if (!caster) return false;
+      const cardId = caster.cards[cardIndex];
+      if (!cardId) return false;
+      const card = getLabCardById(cardId);
+
+      // Consume the played card from hand
+      setPlayers((prev) => {
+        const next = [...prev];
+        const nextCards = [...next[casterIdx].cards];
+        nextCards.splice(cardIndex, 1);
+        next[casterIdx] = { ...next[casterIdx], cards: nextCards };
+        playersRef.current = next;
+        return next;
+      });
+
+      if (card.effectType === 'BOOST_SELF') {
+        const delta = card.steps ?? 3;
+        soundEngine.playBoost();
+        speakCat(pickRandom(CAT_BANTER.cardBoost(caster.name, delta)), 'happy', 'happy');
+        const afterPos = await animateStepMove(casterIdx, caster.position + delta, token);
+        if (runTokenRef.current !== token) return true;
+        if (afterPos >= 50) {
+          triggerVictory(casterIdx, null);
+          return true;
+        }
+        if (!caster.isBot) {
+          setPhase('IDLE');
+        }
+        return false;
+      }
+
+      if (targetIdx === null || !playersRef.current[targetIdx]) {
+        if (!caster.isBot) setPhase('IDLE');
+        return false;
+      }
+      const target = playersRef.current[targetIdx];
+
+      if (card.effectType === 'PUSH_BACK') {
+        const stepsBack = Math.abs(card.steps ?? 3);
+        soundEngine.playCardSabotage();
+        speakCat(
+          pickRandom(CAT_BANTER.cardPushBack(caster.name, target.name, stepsBack)),
+          'oops',
+          'curious'
+        );
+        await sleep(320);
+        if (runTokenRef.current !== token) return true;
+        await animateStepMove(targetIdx, Math.max(1, target.position - stepsBack), token);
+        if (runTokenRef.current !== token) return true;
+        if (!caster.isBot) {
+          setPhase('IDLE');
+        }
+        return false;
+      }
+
+      if (card.effectType === 'STEAL_AND_BACK') {
+        const stolen = Math.min(target.starsThisGame, card.starsDelta ?? 2);
+        const stepsBack = Math.abs(card.steps ?? 2);
+        setPlayers((prev) => {
+          const next = [...prev];
+          next[casterIdx] = {
+            ...next[casterIdx],
+            starsThisGame: next[casterIdx].starsThisGame + stolen,
+          };
+          next[targetIdx] = {
+            ...next[targetIdx],
+            starsThisGame: Math.max(0, next[targetIdx].starsThisGame - stolen),
+          };
+          playersRef.current = next;
+          return next;
+        });
+        soundEngine.playCardSabotage();
+        speakCat(
+          `${caster.name} snatched ${stolen} Match ★ from ${target.name} and pushed them ${stepsBack} spaces back!`,
+          'oops',
+          'curious'
+        );
+        await sleep(320);
+        if (runTokenRef.current !== token) return true;
+        await animateStepMove(targetIdx, Math.max(1, target.position - stepsBack), token);
+        if (runTokenRef.current !== token) return true;
+        if (!caster.isBot) {
+          setPhase('IDLE');
+        }
+        return false;
+      }
+
+      if (card.effectType === 'SWAP_POSITION') {
+        soundEngine.playCardSwap();
+        setPhase('MOVING');
+        const casterPos = caster.position;
+        const targetPos = target.position;
+        setPlayers((prev) => {
+          const next = [...prev];
+          next[casterIdx] = {
+            ...next[casterIdx],
+            position: targetPos,
+            inJail: false,
+            jailTurnsLeft: 0,
+          };
+          next[targetIdx] = {
+            ...next[targetIdx],
+            position: casterPos,
+            inJail: false,
+            jailTurnsLeft: 0,
+          };
+          playersRef.current = next;
+          return next;
+        });
+        setHopTick((t) => t + 1);
+        speakCat(pickRandom(CAT_BANTER.cardSwap(caster.name, target.name)), 'happy', 'happy');
+        await sleep(550);
+        if (runTokenRef.current !== token) return true;
+        if (playersRef.current[casterIdx].position >= 50) {
+          triggerVictory(casterIdx, null);
+          return true;
+        }
+        if (!caster.isBot) {
+          setPhase('IDLE');
+        }
+        return false;
+      }
+
+      if (card.effectType === 'SEND_TO_JAIL') {
+        soundEngine.playJailAlarm();
+        speakCat(pickRandom(CAT_BANTER.cardJailZap(caster.name, target.name)), 'oops', 'oops');
+        await sleep(360);
+        if (runTokenRef.current !== token) return true;
+        const pos = await animateStepMove(targetIdx, JAIL_SPACE_ID, token);
+        if (runTokenRef.current !== token) return true;
+        setPlayers((prev) => {
+          const next = [...prev];
+          next[targetIdx] = {
+            ...next[targetIdx],
+            position: pos,
+            inJail: true,
+            jailTurnsLeft: 2,
+          };
+          playersRef.current = next;
+          return next;
+        });
+        if (!caster.isBot) {
+          setPhase('IDLE');
+        }
+        return false;
+      }
+
+      if (!caster.isBot) setPhase('IDLE');
+      return false;
+    },
+    [animateStepMove, sleep, speakCat, triggerVictory]
+  );
+
+  // Trigger Bot turn automatically on local PC or Host (never on remote Client)
   useEffect(() => {
-    if (phase !== 'BOT_THINKING') return;
+    if (multiplayerMode === 'ONLINE' && roomRole === 'CLIENT') {
+      botTurnRunningRef.current = false;
+      return;
+    }
+    if (phase !== 'BOT_THINKING') {
+      botTurnRunningRef.current = false;
+      return;
+    }
+    if (botTurnRunningRef.current) return;
     const current = players[currentPlayerIndex];
     if (!current?.isBot) return;
 
     const token = runTokenRef.current;
     const id = scheduleTimeout(async () => {
-      if (runTokenRef.current !== token) return;
+      if (runTokenRef.current !== token || botTurnRunningRef.current) return;
+      botTurnRunningRef.current = true;
 
-      if (current.inJail) {
-        const roll = Math.floor(Math.random() * 6) + 1;
-        setDiceValue(roll);
-        if (roll >= 4) {
-          soundEngine.playJailBreak();
-          speakCat(pickRandom(CAT_BANTER.jailEscape(current.name)), 'happy', 'happy');
-          setPlayers((prev) => {
-            const next = [...prev];
-            next[currentPlayerIndex] = {
-              ...next[currentPlayerIndex],
-              inJail: false,
-              jailTurnsLeft: 0,
-            };
-            playersRef.current = next;
-            return next;
-          });
-          await sleep(500);
+      try {
+        const activeBot = playersRef.current[currentPlayerIndex];
+        if (!activeBot?.isBot) return;
+
+        if (activeBot.inJail) {
+          setPhase('ROLLING');
+          setIsRolling(true);
+          for (let i = 0; i < 6; i++) {
+            if (runTokenRef.current !== token) return;
+            setDiceValue(((i + Math.floor(Math.random() * 5)) % 6) + 1);
+            soundEngine.playDiceTick(i);
+            await sleep(75);
+          }
           if (runTokenRef.current !== token) return;
-          const landedPos = await animateStepMove(
-            currentPlayerIndex,
-            current.position + roll,
-            token
-          );
-          if (runTokenRef.current !== token) return;
-          await resolveTileEffect(currentPlayerIndex, landedPos, token);
-        } else {
-          soundEngine.playWrong();
-          const remaining = Math.max(0, current.jailTurnsLeft - 1);
-          setPlayers((prev) => {
-            const next = [...prev];
-            next[currentPlayerIndex] = {
-              ...next[currentPlayerIndex],
-              jailTurnsLeft: remaining,
-              inJail: remaining > 0,
-            };
-            playersRef.current = next;
-            return next;
-          });
-          speakCat(
-            remaining > 0
-              ? `Robo-Mittens rolled ${roll} and is still in Bubble Jail!`
-              : 'Robo-Mittens rolled 1-3, but its jail timer finishes next turn!',
-            'oops',
-            'oops'
-          );
-          await sleep(700);
-          if (runTokenRef.current !== token) return;
-          advanceTurn(currentPlayerIndex);
+
+          const roll = drawFairRoll(activeBot.id);
+          setDiceValue(roll);
+          setIsRolling(false);
+
+          if (roll >= 4) {
+            soundEngine.playJailBreak();
+            speakCat(
+              `Robo-Mittens rolled ${roll}! ${pickRandom(CAT_BANTER.jailEscape(activeBot.name))}`,
+              'happy',
+              'happy'
+            );
+            setPlayers((prev) => {
+              const next = [...prev];
+              next[currentPlayerIndex] = {
+                ...next[currentPlayerIndex],
+                inJail: false,
+                jailTurnsLeft: 0,
+                lastRoll: roll,
+              };
+              playersRef.current = next;
+              return next;
+            });
+            await sleep(500);
+            if (runTokenRef.current !== token) return;
+            const landedPos = await animateStepMove(
+              currentPlayerIndex,
+              activeBot.position + roll,
+              token
+            );
+            if (runTokenRef.current !== token) return;
+            await resolveTileEffect(currentPlayerIndex, landedPos, token);
+          } else {
+            soundEngine.playWrong();
+            const remaining = Math.max(0, activeBot.jailTurnsLeft - 1);
+            setPlayers((prev) => {
+              const next = [...prev];
+              next[currentPlayerIndex] = {
+                ...next[currentPlayerIndex],
+                jailTurnsLeft: remaining,
+                inJail: remaining > 0,
+                lastRoll: roll,
+              };
+              playersRef.current = next;
+              return next;
+            });
+            speakCat(
+              remaining > 0
+                ? `Robo-Mittens rolled ${roll} and is still in Bubble Jail!`
+                : `Robo-Mittens rolled ${roll}, and its jail timer finishes next turn!`,
+              'oops',
+              'oops'
+            );
+            await sleep(700);
+            if (runTokenRef.current !== token) return;
+            advanceTurn(currentPlayerIndex);
+          }
+          return;
         }
-        return;
-      }
 
-      executeDiceRoll(currentPlayerIndex);
+        // Balanced Bot card usage: only 35% chance and won't pile on if already 8+ spaces ahead
+        const bestOtherPos = Math.max(
+          0,
+          ...playersRef.current
+            .filter((_, idx) => idx !== currentPlayerIndex)
+            .map((p) => p.position)
+        );
+        if (
+          activeBot.cards.length > 0 &&
+          activeBot.position < bestOtherPos + 8 &&
+          Math.random() < 0.35
+        ) {
+          const botCard = getLabCardById(activeBot.cards[0]);
+          let targetIdx: number | null = null;
+          if (botCard.targetMode === 'OTHER') {
+            let bestIdx = -1;
+            let bestPos = -1;
+            playersRef.current.forEach((p, idx) => {
+              if (idx !== currentPlayerIndex && p.position > bestPos) {
+                bestPos = p.position;
+                bestIdx = idx;
+              }
+            });
+            targetIdx = bestIdx >= 0 ? bestIdx : null;
+          }
+          const gameEnded = await executeLabCard(currentPlayerIndex, 0, targetIdx);
+          if (runTokenRef.current !== token || gameEnded) return;
+          await sleep(550);
+          if (runTokenRef.current !== token) return;
+        }
+
+        await executeDiceRoll(currentPlayerIndex);
+      } finally {
+        botTurnRunningRef.current = false;
+      }
     }, 850);
 
     return () => window.clearTimeout(id);
   }, [
+    multiplayerMode,
+    roomRole,
     phase,
     currentPlayerIndex,
     players,
     scheduleTimeout,
+    drawFairRoll,
     executeDiceRoll,
+    executeLabCard,
     animateStepMove,
     resolveTileEffect,
     advanceTurn,
@@ -757,17 +1161,168 @@ export default function App() {
     speakCat,
   ]);
 
+  const isOnlineGame = multiplayerMode === 'ONLINE' && roomRole !== null;
+  const activePlayerForGuard = players[currentPlayerIndex];
+  const isLocalTurn =
+    !isOnlineGame ||
+    (Boolean(localPlayerId) &&
+      activePlayerForGuard?.id === localPlayerId &&
+      !activePlayerForGuard?.isBot);
+
   const handleHumanRoll = () => {
-    if (phase !== 'IDLE') return;
+    if (phase !== 'IDLE' || !isLocalTurn) return;
     if (players[currentPlayerIndex]?.isBot) return;
     soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({ type: 'ROLL', fromPlayerId: localPlayerId });
+      return;
+    }
     executeDiceRoll(currentPlayerIndex);
   };
 
+  const handleBuyCard = () => {
+    if (phase !== 'IDLE' || !isLocalTurn) return;
+    const playerIdx = currentPlayerIndex;
+    const player = playersRef.current[playerIdx];
+    if (!player || player.isBot) return;
+    if (player.starsThisGame < CARD_BUY_COST_STARS || player.cards.length >= MAX_HAND_CARDS) {
+      return;
+    }
+    soundEngine.playCardDraw();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({ type: 'BUY_CARD', fromPlayerId: localPlayerId });
+      return;
+    }
+    const card = drawRandomLabCard();
+    setPlayers((prev) => {
+      const next = [...prev];
+      next[playerIdx] = {
+        ...next[playerIdx],
+        starsThisGame: next[playerIdx].starsThisGame - CARD_BUY_COST_STARS,
+        cards: [...next[playerIdx].cards, card.id],
+      };
+      playersRef.current = next;
+      return next;
+    });
+    speakCat(
+      `${player.name} spent ${CARD_BUY_COST_STARS} Match ★ to draw "${card.name}"!`,
+      'happy',
+      'happy'
+    );
+  };
+
+  const handleRequestPlayCard = (cardIndex: number) => {
+    if (phase !== 'IDLE' || !isLocalTurn) return;
+    const playerIdx = currentPlayerIndex;
+    const player = playersRef.current[playerIdx];
+    if (!player || player.isBot) return;
+    const cardId = player.cards[cardIndex];
+    if (!cardId) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'PLAY_CARD',
+        fromPlayerId: localPlayerId,
+        cardIndex,
+      });
+      return;
+    }
+    const card = getLabCardById(cardId);
+
+    if (card.targetMode === 'SELF') {
+      void executeLabCard(playerIdx, cardIndex, null);
+      return;
+    }
+
+    setPendingCardPlay({ cardIndex, card });
+    setPhase('CARD_TARGET');
+  };
+
+  const handleConfirmCardTarget = (targetIdx: number) => {
+    if (!pendingCardPlay || !isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'CONFIRM_CARD_TARGET',
+        fromPlayerId: localPlayerId,
+        targetIdx,
+      });
+      return;
+    }
+    const { cardIndex } = pendingCardPlay;
+    setPendingCardPlay(null);
+    void executeLabCard(currentPlayerIndex, cardIndex, targetIdx);
+  };
+
+  const handleCancelCardTarget = () => {
+    if (!isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'CANCEL_CARD_TARGET',
+        fromPlayerId: localPlayerId,
+      });
+      return;
+    }
+    setPendingCardPlay(null);
+    setPhase('IDLE');
+  };
+
+  const handleKeepDrawnCard = (replaceIndex?: number) => {
+    if (!drawnCard || !isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'KEEP_DRAWN_CARD',
+        fromPlayerId: localPlayerId,
+        replaceIndex,
+      });
+      return;
+    }
+    const playerIdx = currentPlayerIndex;
+    const cardId = drawnCard.id;
+    setPlayers((prev) => {
+      const next = [...prev];
+      const currentHand = [...next[playerIdx].cards];
+      if (typeof replaceIndex === 'number' && replaceIndex >= 0 && replaceIndex < currentHand.length) {
+        currentHand[replaceIndex] = cardId;
+      } else if (currentHand.length < MAX_HAND_CARDS) {
+        currentHand.push(cardId);
+      }
+      next[playerIdx] = { ...next[playerIdx], cards: currentHand };
+      playersRef.current = next;
+      return next;
+    });
+    setDrawnCard(null);
+    advanceTurn(playerIdx);
+  };
+
+  const handleDiscardDrawnCard = () => {
+    if (!isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'DISCARD_DRAWN_CARD',
+        fromPlayerId: localPlayerId,
+      });
+      return;
+    }
+    setDrawnCard(null);
+    advanceTurn(currentPlayerIndex);
+  };
+
   const handleAcknowledgeJailCaught = async () => {
+    if (!isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'JAIL_ACK',
+        fromPlayerId: localPlayerId,
+      });
+      return;
+    }
     const token = runTokenRef.current;
     const playerIdx = currentPlayerIndex;
-    soundEngine.playClick();
 
     const pos = await animateStepMove(playerIdx, JAIL_SPACE_ID, token);
     if (runTokenRef.current !== token) return;
@@ -788,10 +1343,20 @@ export default function App() {
   };
 
   const handleJailRollEscapeResult = async (roll: number, escaped: boolean) => {
+    if (!isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'JAIL_ROLL_RESULT',
+        fromPlayerId: localPlayerId,
+        roll,
+        escaped,
+      });
+      return;
+    }
     const token = runTokenRef.current;
     const playerIdx = currentPlayerIndex;
     const player = playersRef.current[playerIdx];
-    soundEngine.playClick();
     setDiceValue(roll);
 
     if (escaped) {
@@ -801,6 +1366,7 @@ export default function App() {
           ...next[playerIdx],
           inJail: false,
           jailTurnsLeft: 0,
+          lastRoll: roll,
         };
         playersRef.current = next;
         return next;
@@ -819,6 +1385,7 @@ export default function App() {
         ...next[playerIdx],
         jailTurnsLeft: remaining,
         inJail: remaining > 0,
+        lastRoll: roll,
       };
       playersRef.current = next;
       return next;
@@ -834,7 +1401,15 @@ export default function App() {
   };
 
   const handleTryJailQuiz = () => {
+    if (!isLocalTurn) return;
     soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'JAIL_TRY_QUIZ',
+        fromPlayerId: localPlayerId,
+      });
+      return;
+    }
     const quiz = pickNextQuiz();
     setIsJailQuiz(true);
     setActiveQuiz(quiz);
@@ -842,10 +1417,18 @@ export default function App() {
   };
 
   const handlePayJailBail = () => {
+    if (!isLocalTurn) return;
     const playerIdx = currentPlayerIndex;
     const player = playersRef.current[playerIdx];
     if (player.starsThisGame < 2) return;
     soundEngine.playJailBreak();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      clientSessionRef.current?.sendAction({
+        type: 'JAIL_PAY_BAIL',
+        fromPlayerId: localPlayerId,
+      });
+      return;
+    }
     setPlayers((prev) => {
       const next = [...prev];
       next[playerIdx] = {
@@ -866,6 +1449,24 @@ export default function App() {
   };
 
   const handleQuizComplete = async (isCorrect: boolean) => {
+    if (!isLocalTurn) return;
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      if (isCorrect) {
+        soundEngine.playCorrect();
+        grantStarsAndDetectUnlock(isJailQuiz ? 1 : 2, 1, false, true);
+      } else {
+        soundEngine.playWrong();
+        if (!isJailQuiz) {
+          grantStarsAndDetectUnlock(1, 0, false, true);
+        }
+      }
+      clientSessionRef.current?.sendAction({
+        type: 'QUIZ_COMPLETE',
+        fromPlayerId: localPlayerId,
+        isCorrect,
+      });
+      return;
+    }
     const token = runTokenRef.current;
     const playerIdx = currentPlayerIndex;
     const wasJailQuiz = isJailQuiz;
@@ -899,7 +1500,7 @@ export default function App() {
           return;
         }
 
-        if (unlockedSkin) {
+        if (unlockedSkin && !isOnlineGame) {
           soundEngine.playSkinUnlock();
           setUnlockedSkinModal(unlockedSkin);
           setPendingAfterUnlock({ type: 'NEXT_TURN', fromPlayerIdx: playerIdx });
@@ -970,7 +1571,7 @@ export default function App() {
       return;
     }
 
-    if (unlockedSkin) {
+    if (unlockedSkin && !isOnlineGame) {
       soundEngine.playSkinUnlock();
       setUnlockedSkinModal(unlockedSkin);
       setPendingAfterUnlock({ type: 'NEXT_TURN', fromPlayerIdx: playerIdx });
@@ -982,12 +1583,22 @@ export default function App() {
   };
 
   const handleMysteryContinue = async () => {
-    if (!activeMystery) return;
+    if (!activeMystery || !isLocalTurn) return;
+    soundEngine.playClick();
+    if (isOnlineGame && roomRole === 'CLIENT' && localPlayerId) {
+      if (activeMystery.starsDelta > 0) {
+        grantStarsAndDetectUnlock(activeMystery.starsDelta, 0, false, true);
+      }
+      clientSessionRef.current?.sendAction({
+        type: 'MYSTERY_CONTINUE',
+        fromPlayerId: localPlayerId,
+      });
+      return;
+    }
     const outcome = activeMystery;
     const token = runTokenRef.current;
     const playerIdx = currentPlayerIndex;
     setActiveMystery(null);
-    soundEngine.playClick();
 
     setPlayers((prev) => {
       const next = [...prev];
@@ -1012,7 +1623,7 @@ export default function App() {
       return;
     }
 
-    if (unlockedSkin) {
+    if (unlockedSkin && !isOnlineGame) {
       soundEngine.playSkinUnlock();
       setUnlockedSkinModal(unlockedSkin);
       setPendingAfterUnlock({
@@ -1027,6 +1638,645 @@ export default function App() {
     advanceTurn(playerIdx, Boolean(outcome.extraTurn));
   };
 
+  // Keep Host peerActionHandlerRef synced with latest state & callbacks
+  peerActionHandlerRef.current = (action: PeerAction) => {
+    const activeIdx = currentPlayerIndexRef.current;
+    const active = playersRef.current[activeIdx];
+    if (!active || active.id !== action.fromPlayerId) return;
+
+    const currentPhase = phaseRef.current;
+    switch (action.type) {
+      case 'ROLL':
+        if (currentPhase === 'IDLE') {
+          void executeDiceRoll(activeIdx);
+        }
+        break;
+      case 'BUY_CARD':
+        if (
+          currentPhase === 'IDLE' &&
+          active.starsThisGame >= CARD_BUY_COST_STARS &&
+          active.cards.length < MAX_HAND_CARDS
+        ) {
+          const card = drawRandomLabCard();
+          soundEngine.playCardDraw();
+          setPlayers((prev) => {
+            const next = [...prev];
+            next[activeIdx] = {
+              ...next[activeIdx],
+              starsThisGame: next[activeIdx].starsThisGame - CARD_BUY_COST_STARS,
+              cards: [...next[activeIdx].cards, card.id],
+            };
+            playersRef.current = next;
+            return next;
+          });
+          speakCat(
+            `${active.name} spent ${CARD_BUY_COST_STARS} Match ★ to draw "${card.name}"!`,
+            'happy',
+            'happy'
+          );
+        }
+        break;
+      case 'PLAY_CARD': {
+        if (currentPhase !== 'IDLE') return;
+        const cid = active.cards[action.cardIndex];
+        if (!cid) return;
+        const card = getLabCardById(cid);
+        if (card.targetMode === 'SELF') {
+          void executeLabCard(activeIdx, action.cardIndex, null);
+        } else {
+          setPendingCardPlay({ cardIndex: action.cardIndex, card });
+          setPhase('CARD_TARGET');
+        }
+        break;
+      }
+      case 'CONFIRM_CARD_TARGET':
+        if (currentPhase === 'CARD_TARGET' && pendingCardPlay) {
+          const { cardIndex } = pendingCardPlay;
+          setPendingCardPlay(null);
+          void executeLabCard(activeIdx, cardIndex, action.targetIdx);
+        }
+        break;
+      case 'CANCEL_CARD_TARGET':
+        if (currentPhase === 'CARD_TARGET') {
+          setPendingCardPlay(null);
+          setPhase('IDLE');
+        }
+        break;
+      case 'KEEP_DRAWN_CARD':
+        if (currentPhase === 'CARD_DRAW' && drawnCard) {
+          const cid = drawnCard.id;
+          setPlayers((prev) => {
+            const next = [...prev];
+            const currentHand = [...next[activeIdx].cards];
+            if (
+              typeof action.replaceIndex === 'number' &&
+              action.replaceIndex >= 0 &&
+              action.replaceIndex < currentHand.length
+            ) {
+              currentHand[action.replaceIndex] = cid;
+            } else if (currentHand.length < MAX_HAND_CARDS) {
+              currentHand.push(cid);
+            }
+            next[activeIdx] = { ...next[activeIdx], cards: currentHand };
+            playersRef.current = next;
+            return next;
+          });
+          setDrawnCard(null);
+          advanceTurn(activeIdx);
+        }
+        break;
+      case 'DISCARD_DRAWN_CARD':
+        if (currentPhase === 'CARD_DRAW') {
+          setDrawnCard(null);
+          advanceTurn(activeIdx);
+        }
+        break;
+      case 'QUIZ_COMPLETE':
+        if (currentPhase === 'QUIZ') {
+          void (async () => {
+            const token = runTokenRef.current;
+            const wasJailQuiz = isJailQuiz;
+            setIsJailQuiz(false);
+            setActiveQuiz(null);
+            if (wasJailQuiz) {
+              if (action.isCorrect) {
+                soundEngine.playJailBreak();
+                speakCat(pickRandom(CAT_BANTER.jailEscape(active.name)), 'happy', 'happy');
+                setPlayers((prev) => {
+                  const next = [...prev];
+                  next[activeIdx] = {
+                    ...next[activeIdx],
+                    inJail: false,
+                    jailTurnsLeft: 0,
+                    starsThisGame: next[activeIdx].starsThisGame + 1,
+                    quizzesCorrect: next[activeIdx].quizzesCorrect + 1,
+                  };
+                  playersRef.current = next;
+                  return next;
+                });
+                const landedPos = await animateStepMove(activeIdx, active.position + 2, token);
+                if (runTokenRef.current !== token) return;
+                if (landedPos >= 50) {
+                  triggerVictory(activeIdx, null);
+                } else {
+                  advanceTurn(activeIdx);
+                }
+              } else {
+                soundEngine.playWrong();
+                const remaining = Math.max(0, active.jailTurnsLeft - 1);
+                setPlayers((prev) => {
+                  const next = [...prev];
+                  next[activeIdx] = {
+                    ...next[activeIdx],
+                    jailTurnsLeft: remaining,
+                    inJail: remaining > 0,
+                  };
+                  playersRef.current = next;
+                  return next;
+                });
+                speakCat(
+                  remaining > 0
+                    ? pickRandom(CAT_BANTER.jailFail(active.name))
+                    : `${active.name}'s jail sentence ends—free to roll next turn!`,
+                  'oops',
+                  'oops'
+                );
+                advanceTurn(activeIdx);
+              }
+              return;
+            }
+
+            const starsEarned = action.isCorrect ? 2 : 1;
+            if (action.isCorrect) {
+              soundEngine.playCorrect();
+              speakCat(pickRandom(CAT_BANTER.quizCorrect), 'happy', 'happy');
+            } else {
+              soundEngine.playWrong();
+              speakCat(pickRandom(CAT_BANTER.quizWrong), 'talking', 'oops');
+            }
+            setPlayers((prev) => {
+              const next = [...prev];
+              next[activeIdx] = {
+                ...next[activeIdx],
+                starsThisGame: next[activeIdx].starsThisGame + starsEarned,
+                quizzesCorrect: next[activeIdx].quizzesCorrect + (action.isCorrect ? 1 : 0),
+              };
+              playersRef.current = next;
+              return next;
+            });
+            let landedPos = playersRef.current[activeIdx].position;
+            if (action.isCorrect) {
+              landedPos = await animateStepMove(activeIdx, landedPos + 1, token);
+              if (runTokenRef.current !== token) return;
+            }
+            if (landedPos >= 50) {
+              triggerVictory(activeIdx, null);
+            } else {
+              advanceTurn(activeIdx);
+            }
+          })();
+        }
+        break;
+      case 'MYSTERY_CONTINUE':
+        if (currentPhase === 'EVENT' && activeMystery) {
+          const outcome = activeMystery;
+          const token = runTokenRef.current;
+          setActiveMystery(null);
+          void (async () => {
+            setPlayers((prev) => {
+              const next = [...prev];
+              next[activeIdx] = {
+                ...next[activeIdx],
+                starsThisGame: Math.max(0, next[activeIdx].starsThisGame + outcome.starsDelta),
+              };
+              playersRef.current = next;
+              return next;
+            });
+            let pos = playersRef.current[activeIdx].position;
+            if (outcome.stepDelta !== 0) {
+              pos = await animateStepMove(activeIdx, pos + outcome.stepDelta, token);
+              if (runTokenRef.current !== token) return;
+            }
+            if (pos >= 50) {
+              triggerVictory(activeIdx, null);
+            } else {
+              advanceTurn(activeIdx, Boolean(outcome.extraTurn));
+            }
+          })();
+        }
+        break;
+      case 'JAIL_ACK':
+        if (currentPhase === 'JAIL_CAUGHT') {
+          const token = runTokenRef.current;
+          void (async () => {
+            const pos = await animateStepMove(activeIdx, JAIL_SPACE_ID, token);
+            if (runTokenRef.current !== token) return;
+            setPlayers((prev) => {
+              const next = [...prev];
+              next[activeIdx] = {
+                ...next[activeIdx],
+                position: pos,
+                inJail: true,
+                jailTurnsLeft: 2,
+              };
+              playersRef.current = next;
+              return next;
+            });
+            advanceTurn(activeIdx);
+          })();
+        }
+        break;
+      case 'JAIL_ROLL_RESULT':
+        if (currentPhase === 'JAIL_TURN') {
+          const token = runTokenRef.current;
+          setDiceValue(action.roll);
+          void (async () => {
+            if (action.escaped) {
+              setPlayers((prev) => {
+                const next = [...prev];
+                next[activeIdx] = {
+                  ...next[activeIdx],
+                  inJail: false,
+                  jailTurnsLeft: 0,
+                  lastRoll: action.roll,
+                };
+                playersRef.current = next;
+                return next;
+              });
+              speakCat(pickRandom(CAT_BANTER.jailEscape(active.name)), 'happy', 'happy');
+              const landedPos = await animateStepMove(
+                activeIdx,
+                active.position + action.roll,
+                token
+              );
+              if (runTokenRef.current !== token) return;
+              await resolveTileEffect(activeIdx, landedPos, token);
+            } else {
+              const remaining = Math.max(0, active.jailTurnsLeft - 1);
+              setPlayers((prev) => {
+                const next = [...prev];
+                next[activeIdx] = {
+                  ...next[activeIdx],
+                  jailTurnsLeft: remaining,
+                  inJail: remaining > 0,
+                  lastRoll: action.roll,
+                };
+                playersRef.current = next;
+                return next;
+              });
+              speakCat(
+                remaining > 0
+                  ? pickRandom(CAT_BANTER.jailFail(active.name))
+                  : `${active.name}'s jail sentence ends—free to roll next turn!`,
+                'oops',
+                'oops'
+              );
+              advanceTurn(activeIdx);
+            }
+          })();
+        }
+        break;
+      case 'JAIL_TRY_QUIZ':
+        if (currentPhase === 'JAIL_TURN') {
+          const quiz = pickNextQuiz();
+          setIsJailQuiz(true);
+          setActiveQuiz(quiz);
+          setPhase('QUIZ');
+        }
+        break;
+      case 'JAIL_PAY_BAIL':
+        if (currentPhase === 'JAIL_TURN' && active.starsThisGame >= 2) {
+          soundEngine.playJailBreak();
+          setPlayers((prev) => {
+            const next = [...prev];
+            next[activeIdx] = {
+              ...next[activeIdx],
+              starsThisGame: next[activeIdx].starsThisGame - 2,
+              inJail: false,
+              jailTurnsLeft: 0,
+            };
+            playersRef.current = next;
+            return next;
+          });
+          speakCat(
+            `${active.name} paid 2 Match Stars bail and popped free! Roll the dice!`,
+            'happy',
+            'happy'
+          );
+          setPhase('IDLE');
+        }
+        break;
+    }
+  };
+
+  // Host broadcasts authoritative state to all connected nearby computers
+  useEffect(() => {
+    if (multiplayerMode !== 'ONLINE' || roomRole !== 'HOST' || phase === 'TITLE') {
+      return;
+    }
+    const broadcastPhase: GamePhase =
+      phase === 'SKIN_UNLOCK' && winnerPlayer ? 'VICTORY' : phase;
+    const payload: SyncedGameState = {
+      playerCount,
+      scienceClass,
+      phase: broadcastPhase,
+      players,
+      currentPlayerIndex,
+      turnCount,
+      diceValue,
+      isRolling,
+      movingPlayerId,
+      hopTick,
+      catMood,
+      isCatTalking,
+      catSpeech,
+      activeQuiz,
+      isJailQuiz,
+      jailTrapTitle,
+      activeMystery,
+      drawnCard,
+      pendingCardPlay,
+      winnerPlayer,
+    };
+    hostSessionRef.current?.broadcastState(payload);
+  }, [
+    multiplayerMode,
+    roomRole,
+    phase,
+    playerCount,
+    scienceClass,
+    players,
+    currentPlayerIndex,
+    turnCount,
+    diceValue,
+    isRolling,
+    movingPlayerId,
+    hopTick,
+    catMood,
+    isCatTalking,
+    catSpeech,
+    activeQuiz,
+    isJailQuiz,
+    jailTrapTitle,
+    activeMystery,
+    drawnCard,
+    pendingCardPlay,
+    winnerPlayer,
+  ]);
+
+  const applySyncedStateFromHost = useCallback((state: SyncedGameState) => {
+    playersRef.current = state.players;
+    scienceClassRef.current = state.scienceClass;
+    setPlayerCount(state.playerCount);
+    setScienceClass(state.scienceClass);
+    setPlayers(state.players);
+    setCurrentPlayerIndex(state.currentPlayerIndex);
+    setTurnCount(state.turnCount);
+    setDiceValue(state.diceValue);
+    setIsRolling(state.isRolling);
+    setMovingPlayerId(state.movingPlayerId);
+    setHopTick(state.hopTick);
+    setCatMood(state.catMood);
+    setIsCatTalking(state.isCatTalking);
+    setCatSpeech(state.catSpeech);
+    setActiveQuiz(state.activeQuiz);
+    setIsJailQuiz(state.isJailQuiz);
+    setJailTrapTitle(state.jailTrapTitle);
+    setActiveMystery(state.activeMystery);
+    setDrawnCard(state.drawnCard);
+    setPendingCardPlay(state.pendingCardPlay);
+    setWinnerPlayer(state.winnerPlayer);
+
+    if (state.phase === 'IDLE' && phaseRef.current === 'VICTORY') {
+      onlineVictoryHandledRef.current = false;
+      setUnlockedSkinModal(null);
+      setVictoryDropMeta(null);
+      setIsVictoryUnlockFlow(false);
+    }
+
+    if (
+      state.phase === 'VICTORY' &&
+      state.winnerPlayer &&
+      state.winnerPlayer.id === localPlayerIdRef.current &&
+      !onlineVictoryHandledRef.current
+    ) {
+      onlineVictoryHandledRef.current = true;
+      grantStarsAndDetectUnlock(5, 0, true, true);
+      const drop = rollVictorySkinReward(progressRef.current.unlockedSkinIds);
+      if (!drop.isDuplicate) {
+        const prev = progressRef.current;
+        if (!prev.unlockedSkinIds.includes(drop.skin.id)) {
+          const updated: PersistentProgress = {
+            ...prev,
+            unlockedSkinIds: [...prev.unlockedSkinIds, drop.skin.id],
+          };
+          progressRef.current = updated;
+          setProgress(updated);
+        }
+      } else if (drop.bonusStars > 0) {
+        const prev = progressRef.current;
+        const updated: PersistentProgress = {
+          ...prev,
+          totalStars: prev.totalStars + drop.bonusStars,
+        };
+        progressRef.current = updated;
+        setProgress(updated);
+      }
+      setVictoryDropMeta(drop);
+      setIsVictoryUnlockFlow(true);
+      if (drop.skin.rarity === 'SECRET') {
+        soundEngine.playSecretUnlock();
+      } else {
+        soundEngine.playSkinUnlock();
+      }
+      setUnlockedSkinModal(drop.skin);
+      setPendingAfterUnlock({ type: 'VICTORY', winnerIdx: state.currentPlayerIndex });
+      setPhase('SKIN_UNLOCK');
+      return;
+    }
+
+    if (phaseRef.current !== 'SKIN_UNLOCK') {
+      setPhase(state.phase);
+    }
+  }, [grantStarsAndDetectUnlock]);
+
+  const cleanupOnlineSessions = useCallback(() => {
+    hostSessionRef.current?.destroy();
+    hostSessionRef.current = null;
+    clientSessionRef.current?.destroy();
+    clientSessionRef.current = null;
+    setRoomRole(null);
+    setRoomCode('');
+    setLocalPlayerId(null);
+    setLobbyPeers([]);
+    setLobbyStatus('IDLE');
+    onlineVictoryHandledRef.current = false;
+  }, []);
+
+  const handleToggleMultiplayerMode = (mode: MultiplayerMode) => {
+    soundEngine.playClick();
+    if (mode === 'LOCAL') {
+      cleanupOnlineSessions();
+      setLobbyError(null);
+    }
+    setMultiplayerMode(mode);
+  };
+
+  const handleHostCreateRoom = (playerName: string, chosenClass: ScienceClassId) => {
+    soundEngine.playClick();
+    cleanupOnlineSessions();
+    setLobbyError(null);
+    setLobbyStatus('CREATING');
+    setScienceClass(chosenClass);
+    scienceClassRef.current = chosenClass;
+
+    hostSessionRef.current = createHostRoom(
+      playerName,
+      progressRef.current.equippedSkins.p1 ?? 'lab_classic',
+      chosenClass,
+      {
+        onRoomOpen: (code, peers) => {
+          setRoomRole('HOST');
+          setLocalPlayerId('p1');
+          setRoomCode(code);
+          setLobbyPeers(peers);
+          setLobbyStatus('CONNECTED');
+        },
+        onLobbyChange: (peers) => {
+          setLobbyPeers(peers);
+        },
+        onPeerAction: (action) => {
+          peerActionHandlerRef.current(action);
+        },
+        onPeerDisconnectInGame: (pid, name) => {
+          setPlayers((prev) => {
+            const next = prev.map((p) =>
+              p.id === pid ? { ...p, isBot: true, name: `${name} (Bot)` } : p
+            );
+            playersRef.current = next;
+            return next;
+          });
+          speakCat(`${name} left—Robo-Cat hopped in to finish their turn!`, 'oops', 'oops');
+          const active = playersRef.current[currentPlayerIndexRef.current];
+          if (active?.id === pid && phaseRef.current === 'IDLE') {
+            setPhase('BOT_THINKING');
+          }
+        },
+        onError: (msg) => {
+          setLobbyError(msg);
+          setLobbyStatus('IDLE');
+          setRoomRole(null);
+        },
+      }
+    );
+  };
+
+  const handleJoinRoom = (codeInput: string, playerName: string) => {
+    soundEngine.playClick();
+    cleanupOnlineSessions();
+    setLobbyError(null);
+    setLobbyStatus('JOINING');
+
+    clientSessionRef.current = joinHostRoom(
+      codeInput,
+      playerName,
+      progressRef.current.equippedSkins.p1 ?? 'lab_classic',
+      {
+        onJoined: (pid, code, peers, hostClass) => {
+          setRoomRole('CLIENT');
+          setLocalPlayerId(pid);
+          setRoomCode(code);
+          setLobbyPeers(peers);
+          setScienceClass(hostClass);
+          scienceClassRef.current = hostClass;
+          setLobbyStatus('CONNECTED');
+        },
+        onLobbyUpdate: (peers, hostClass) => {
+          setLobbyPeers(peers);
+          setScienceClass(hostClass);
+          scienceClassRef.current = hostClass;
+        },
+        onStartGame: (initialState) => {
+          onlineVictoryHandledRef.current = false;
+          applySyncedStateFromHost(initialState);
+          soundEngine.playClick();
+        },
+        onSyncState: (state) => {
+          applySyncedStateFromHost(state);
+        },
+        onError: (msg) => {
+          setLobbyError(msg);
+          setLobbyStatus('IDLE');
+          setRoomRole(null);
+        },
+        onClosed: (reason) => {
+          clearAllTimers();
+          runTokenRef.current += 1;
+          cleanupOnlineSessions();
+          setLobbyError(reason);
+          setPhase('TITLE');
+        },
+      }
+    );
+  };
+
+  const handleHostClassChange = (chosenClass: ScienceClassId) => {
+    setScienceClass(chosenClass);
+    scienceClassRef.current = chosenClass;
+    hostSessionRef.current?.updateLobbyClass(chosenClass);
+  };
+
+  const handleLeaveOnlineRoom = () => {
+    soundEngine.playClick();
+    cleanupOnlineSessions();
+    setLobbyError(null);
+  };
+
+  const handleStartOnlineGame = (chosenClass: ScienceClassId) => {
+    if (!hostSessionRef.current) return;
+    const peers = hostSessionRef.current.getPeers();
+    if (peers.length < 2) return;
+
+    soundEngine.playClick();
+    clearAllTimers();
+    runTokenRef.current += 1;
+    botTurnRunningRef.current = false;
+    askedQuizIdsRef.current.clear();
+    diceBagsRef.current = {};
+    onlineVictoryHandledRef.current = false;
+
+    const freshPlayers = createOnlinePlayers(peers);
+    const count = Math.min(5, Math.max(2, freshPlayers.length)) as PlayerCount;
+    playersRef.current = freshPlayers;
+    scienceClassRef.current = chosenClass;
+
+    setPlayerCount(count);
+    setScienceClass(chosenClass);
+    setPlayers(freshPlayers);
+    setCurrentPlayerIndex(0);
+    setTurnCount(1);
+    setDiceValue(1);
+    setIsRolling(false);
+    setMovingPlayerId(null);
+    setActiveQuiz(null);
+    setIsJailQuiz(false);
+    setActiveMystery(null);
+    setDrawnCard(null);
+    setPendingCardPlay(null);
+    setUnlockedSkinModal(null);
+    setVictoryDropMeta(null);
+    setIsVictoryUnlockFlow(false);
+    setPendingAfterUnlock(null);
+    setWinnerPlayer(null);
+    setPhase('IDLE');
+
+    const startLine = `Nearby multiplayer started! ${freshPlayers[0].name}, roll the lab dice!`;
+    speakCat(startLine, 'happy', 'happy');
+
+    hostSessionRef.current.startGame({
+      playerCount: count,
+      scienceClass: chosenClass,
+      phase: 'IDLE',
+      players: freshPlayers,
+      currentPlayerIndex: 0,
+      turnCount: 1,
+      diceValue: 1,
+      isRolling: false,
+      movingPlayerId: null,
+      hopTick: 0,
+      catMood: 'happy',
+      isCatTalking: true,
+      catSpeech: startLine,
+      activeQuiz: null,
+      isJailQuiz: false,
+      jailTrapTitle: 'Lab Jail Trap!',
+      activeMystery: null,
+      drawnCard: null,
+      pendingCardPlay: null,
+      winnerPlayer: null,
+    });
+  };
+
   const handleFinishSkinUnlock = (equipNow: boolean) => {
     if (!unlockedSkinModal) return;
     soundEngine.playClick();
@@ -1039,7 +2289,11 @@ export default function App() {
         : 0;
     const targetPlayer = playersRef.current[targetIdx];
     const targetPlayerId: PlayerId =
-      targetPlayer && !targetPlayer.isBot ? targetPlayer.id : 'p1';
+      isOnlineGame
+        ? 'p1'
+        : targetPlayer && !targetPlayer.isBot
+        ? targetPlayer.id
+        : 'p1';
 
     let updatedWinnerSkinId: string | null = null;
     if (equipNow) {
@@ -1056,14 +2310,16 @@ export default function App() {
         progressRef.current = updated;
         return updated;
       });
-      setPlayers((prev) => {
-        const next = prev.map((p) =>
-          p.id === targetPlayerId ? { ...p, skinId: targetSkinId } : p
-        );
-        playersRef.current = next;
-        return next;
-      });
-      if (winnerPlayer && winnerPlayer.id === targetPlayerId) {
+      if (!isOnlineGame) {
+        setPlayers((prev) => {
+          const next = prev.map((p) =>
+            p.id === targetPlayerId ? { ...p, skinId: targetSkinId } : p
+          );
+          playersRef.current = next;
+          return next;
+        });
+      }
+      if (winnerPlayer && (isOnlineGame ? winnerPlayer.id === localPlayerId : winnerPlayer.id === targetPlayerId)) {
         setWinnerPlayer({ ...winnerPlayer, skinId: targetSkinId });
       }
     }
@@ -1094,7 +2350,38 @@ export default function App() {
       soundEngine.playClick();
       clearAllTimers();
       runTokenRef.current += 1;
+      botTurnRunningRef.current = false;
       askedQuizIdsRef.current.clear();
+      diceBagsRef.current = {};
+
+      if (multiplayerMode === 'ONLINE' && roomRole === 'HOST' && hostSessionRef.current) {
+        const peers = hostSessionRef.current.getPeers();
+        const freshPlayers = createOnlinePlayers(peers);
+        const count = Math.min(5, Math.max(2, freshPlayers.length)) as PlayerCount;
+        playersRef.current = freshPlayers;
+        scienceClassRef.current = chosenClass;
+        setPlayerCount(count);
+        setScienceClass(chosenClass);
+        setPlayers(freshPlayers);
+        setCurrentPlayerIndex(0);
+        setTurnCount(1);
+        setDiceValue(1);
+        setIsRolling(false);
+        setMovingPlayerId(null);
+        setActiveQuiz(null);
+        setIsJailQuiz(false);
+        setActiveMystery(null);
+        setDrawnCard(null);
+        setPendingCardPlay(null);
+        setUnlockedSkinModal(null);
+        setVictoryDropMeta(null);
+        setIsVictoryUnlockFlow(false);
+        setPendingAfterUnlock(null);
+        setWinnerPlayer(null);
+        setPhase('IDLE');
+        speakCat(`Rematch started! ${freshPlayers[0].name}, roll the lab dice!`, 'happy', 'happy');
+        return;
+      }
 
       const freshPlayers = createInitialPlayers(
         chosenCount,
@@ -1114,6 +2401,8 @@ export default function App() {
       setActiveQuiz(null);
       setIsJailQuiz(false);
       setActiveMystery(null);
+      setDrawnCard(null);
+      setPendingCardPlay(null);
       setUnlockedSkinModal(null);
       setVictoryDropMeta(null);
       setIsVictoryUnlockFlow(false);
@@ -1130,7 +2419,7 @@ export default function App() {
         'happy'
       );
     },
-    [clearAllTimers, speakCat]
+    [clearAllTimers, multiplayerMode, roomRole, speakCat]
   );
 
   const handleResumeSavedGame = () => {
@@ -1171,11 +2460,16 @@ export default function App() {
     soundEngine.playClick();
     clearAllTimers();
     runTokenRef.current += 1;
+    botTurnRunningRef.current = false;
+    cleanupOnlineSessions();
+    setLobbyError(null);
     setIsRolling(false);
     setMovingPlayerId(null);
     setActiveQuiz(null);
     setIsJailQuiz(false);
     setActiveMystery(null);
+    setDrawnCard(null);
+    setPendingCardPlay(null);
     setUnlockedSkinModal(null);
     setVictoryDropMeta(null);
     setIsVictoryUnlockFlow(false);
@@ -1185,32 +2479,49 @@ export default function App() {
 
   const handleEquipSkin = (target: PlayerId, skinId: string) => {
     soundEngine.playClick();
+    const effectiveTarget: PlayerId = isOnlineGame ? 'p1' : target;
     setProgress((prev) => {
       const updated: PersistentProgress = {
         ...prev,
         equippedSkins: {
           ...prev.equippedSkins,
-          [target]: skinId,
+          [effectiveTarget]: skinId,
         },
       };
       progressRef.current = updated;
       return updated;
     });
 
-    setPlayers((prev) => {
-      const next = prev.map((p) =>
-        p.id === target && !p.isBot ? { ...p, skinId } : p
-      );
-      playersRef.current = next;
-      return next;
-    });
+    if (multiplayerMode === 'ONLINE' && phase === 'TITLE') {
+      if (roomRole === 'HOST' && hostSessionRef.current) {
+        const me = hostSessionRef.current.getPeers().find((p) => p.isHost);
+        hostSessionRef.current.updateHostProfile(me?.name ?? 'Player 1', skinId);
+      } else if (roomRole === 'CLIENT' && clientSessionRef.current) {
+        clientSessionRef.current.updateSkin(skinId);
+      }
+      return;
+    }
+
+    if (!isOnlineGame) {
+      setPlayers((prev) => {
+        const next = prev.map((p) =>
+          p.id === effectiveTarget && !p.isBot ? { ...p, skinId } : p
+        );
+        playersRef.current = next;
+        return next;
+      });
+    }
   };
 
   const handleSelectLessonClass = (classId: ScienceClassId) => {
+    if (isOnlineGame && roomRole === 'CLIENT') return;
     soundEngine.playClick();
     scienceClassRef.current = classId;
     setScienceClass(classId);
     setProgress((prev) => ({ ...prev, selectedClass: classId }));
+    if (multiplayerMode === 'ONLINE' && roomRole === 'HOST' && phase === 'TITLE') {
+      hostSessionRef.current?.updateLobbyClass(classId);
+    }
     if (phase !== 'TITLE') {
       speakCat(`Switched to Class ${classId} Lesson of Science!`, 'happy', 'happy');
     }
@@ -1269,6 +2580,13 @@ export default function App() {
 
           {/* Persistent Stars + Utility Controls */}
           <div className="flex flex-wrap items-center gap-2">
+            {isOnlineGame && phase !== 'TITLE' && (
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-cyan-100 border-2 border-cyan-300 text-xs font-extrabold text-cyan-950">
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+                <span>Room {roomCode}</span>
+              </div>
+            )}
+
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-yellow-50 border-2 border-amber-200 text-xs font-extrabold text-amber-900">
               <Star className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" />
               <span className="tabular-nums">{progress.totalStars} Stars</span>
@@ -1276,11 +2594,12 @@ export default function App() {
 
             <button
               type="button"
+              disabled={isOnlineGame && roomRole === 'CLIENT'}
               onClick={() => {
                 soundEngine.playClick();
                 setShowLessonSettings(true);
               }}
-              className="min-h-[40px] px-3 rounded-2xl bg-cyan-50 border-2 border-cyan-300 text-cyan-950 text-xs font-extrabold flex items-center gap-1.5 hover:bg-cyan-100 transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-400"
+              className="min-h-[40px] px-3 rounded-2xl bg-cyan-50 border-2 border-cyan-300 text-cyan-950 text-xs font-extrabold flex items-center gap-1.5 hover:bg-cyan-100 transition-colors cursor-pointer disabled:opacity-75 disabled:cursor-default whitespace-nowrap focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan-400"
             >
               <GraduationCap className="w-4 h-4 shrink-0" />
               <span>Class {scienceClass}</span>
@@ -1372,6 +2691,18 @@ export default function App() {
             initialPlayerCount={playerCount}
             initialClass={scienceClass}
             savedGame={progress.activeGame}
+            multiplayerMode={multiplayerMode}
+            roomRole={roomRole}
+            roomCode={roomCode}
+            lobbyPeers={lobbyPeers}
+            lobbyStatus={lobbyStatus}
+            lobbyError={lobbyError}
+            onToggleMultiplayerMode={handleToggleMultiplayerMode}
+            onHostCreateRoom={handleHostCreateRoom}
+            onJoinRoom={handleJoinRoom}
+            onHostClassChange={handleHostClassChange}
+            onLeaveOnlineRoom={handleLeaveOnlineRoom}
+            onStartOnlineGame={handleStartOnlineGame}
             onStartNewGame={startNewGame}
             onResumeGame={handleResumeSavedGame}
             onOpenWardrobe={() => {
@@ -1398,7 +2729,16 @@ export default function App() {
                 isRolling={isRolling}
                 phase={phase}
                 currentPlayer={activePlayer}
+                isMyTurn={isLocalTurn}
                 onRoll={handleHumanRoll}
+              />
+
+              <CardHandPanel
+                currentPlayer={activePlayer}
+                phase={phase}
+                isMyTurn={isLocalTurn}
+                onPlayCard={handleRequestPlayCard}
+                onBuyCard={handleBuyCard}
               />
 
               <SillyCatCompanion
@@ -1443,6 +2783,7 @@ export default function App() {
                           </span>
                           <span className="font-display font-bold text-sm text-[#241645] truncate">
                             {p.name}
+                            {isOnlineGame && localPlayerId === p.id ? ' (You)' : ''}
                           </span>
                           {p.inJail && (
                             <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-indigo-700 shrink-0">
@@ -1467,6 +2808,9 @@ export default function App() {
                       <div className="mt-1 flex items-center justify-between text-[11px] font-bold text-slate-600">
                         <span className="tabular-nums">+{p.starsThisGame} Stars</span>
                         <span className="tabular-nums">{p.quizzesCorrect} Quizzes</span>
+                        <span className="tabular-nums">
+                          {p.cards.length} Cards{p.lastRoll ? ` · Rolled ${p.lastRoll}` : ''}
+                        </span>
                       </div>
                     </div>
                   );
@@ -1485,6 +2829,7 @@ export default function App() {
             playerName={activePlayer.name}
             playerSkinId={activePlayer.skinId}
             isJailBreakout={isJailQuiz}
+            canInteract={isLocalTurn}
             onComplete={handleQuizComplete}
           />
         )}
@@ -1493,7 +2838,33 @@ export default function App() {
           <EventModal
             outcome={activeMystery}
             playerName={activePlayer.name}
+            canInteract={isLocalTurn}
             onContinue={handleMysteryContinue}
+          />
+        )}
+
+        {phase === 'CARD_DRAW' && drawnCard && (
+          <CardModal
+            mode="DRAW"
+            card={drawnCard}
+            playerName={activePlayer.name}
+            currentHand={activePlayer.cards}
+            canInteract={isLocalTurn}
+            onKeepNewCard={handleKeepDrawnCard}
+            onDiscardDrawn={handleDiscardDrawnCard}
+          />
+        )}
+
+        {phase === 'CARD_TARGET' && pendingCardPlay && (
+          <CardModal
+            mode="TARGET"
+            card={pendingCardPlay.card}
+            casterName={activePlayer.name}
+            players={players}
+            opponents={players.filter((_, idx) => idx !== currentPlayerIndex)}
+            canInteract={isLocalTurn}
+            onSelectTarget={handleConfirmCardTarget}
+            onCancel={handleCancelCardTarget}
           />
         )}
 
@@ -1502,6 +2873,8 @@ export default function App() {
             mode={phase === 'JAIL_CAUGHT' ? 'CAUGHT' : 'TURN'}
             player={activePlayer}
             trapTitle={jailTrapTitle}
+            canInteract={isLocalTurn}
+            onRollFairDie={() => drawFairRoll(activePlayer.id)}
             onAcknowledgeCaught={handleAcknowledgeJailCaught}
             onRollEscapeResult={handleJailRollEscapeResult}
             onTryQuizEscape={handleTryJailQuiz}
@@ -1525,6 +2898,7 @@ export default function App() {
             winner={winnerPlayer}
             turnCount={turnCount}
             rewardDrop={victoryDropMeta}
+            canPlayAgain={!isOnlineGame || roomRole === 'HOST'}
             onPlayAgain={() => startNewGame(playerCount, scienceClass)}
             onOpenWardrobe={() => {
               soundEngine.playClick();
@@ -1539,7 +2913,7 @@ export default function App() {
             equippedSkins={progress.equippedSkins}
             totalStars={progress.totalStars}
             totalWins={progress.totalWins}
-            playerCount={playerCount}
+            playerCount={isOnlineGame ? 1 : playerCount}
             onEquipSkin={handleEquipSkin}
             onClose={() => {
               soundEngine.playClick();

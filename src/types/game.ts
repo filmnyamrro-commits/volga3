@@ -22,6 +22,8 @@ export type GamePhase =
   | 'BOT_THINKING'
   | 'QUIZ'
   | 'EVENT'
+  | 'CARD_DRAW'
+  | 'CARD_TARGET'
   | 'JAIL_CAUGHT'
   | 'JAIL_TURN'
   | 'SKIN_UNLOCK'
@@ -34,6 +36,7 @@ export type TileType =
   | 'BOOST'
   | 'SPILL'
   | 'MYSTERY'
+  | 'CARD'
   | 'JAIL'
   | 'GO_TO_JAIL'
   | 'FINISH';
@@ -58,6 +61,7 @@ export type ScienceIconId =
   | 'petri'
   | 'gear'
   | 'flask'
+  | 'card'
   | 'jail'
   | 'siren'
   | 'trophy';
@@ -76,6 +80,35 @@ export interface BoardTile {
   yPct: number;
 }
 
+export type LabCardId =
+  | 'slime_push'
+  | 'reverse_magnet'
+  | 'star_snatcher'
+  | 'quantum_swap'
+  | 'jail_zap'
+  | 'turbo_jetpack';
+
+export type LabCardEffectType =
+  | 'PUSH_BACK'
+  | 'STEAL_AND_BACK'
+  | 'SWAP_POSITION'
+  | 'SEND_TO_JAIL'
+  | 'BOOST_SELF';
+
+export interface LabCard {
+  id: LabCardId;
+  name: string;
+  category: 'Sabotage' | 'Trick' | 'Boost';
+  shortEffect: string;
+  description: string;
+  effectType: LabCardEffectType;
+  steps?: number;
+  starsDelta?: number;
+  targetMode: 'OTHER' | 'SELF';
+  palette: PastelPalette;
+  icon: ScienceIconId;
+}
+
 export type CatHatType =
   | 'goggles'
   | 'pinkGlasses'
@@ -86,7 +119,8 @@ export type CatHatType =
   | 'wizard'
   | 'crown'
   | 'halo'
-  | 'tiara';
+  | 'tiara'
+  | 'kpopHeadset';
 
 export type SkinRarity = 'COMMON' | 'RARE' | 'SECRET';
 
@@ -139,6 +173,8 @@ export interface PlayerState {
   quizzesCorrect: number;
   inJail: boolean;
   jailTurnsLeft: number;
+  cards: LabCardId[];
+  lastRoll?: number;
 }
 
 export interface SavedGameSnapshot {
@@ -165,3 +201,57 @@ export interface PersistentProgress {
 }
 
 export type CatMood = 'idle' | 'talking' | 'happy' | 'oops' | 'thinking';
+
+export type MultiplayerMode = 'LOCAL' | 'ONLINE';
+
+export type RoomRole = 'HOST' | 'CLIENT';
+
+export interface LobbyPeerInfo {
+  peerId: string;
+  playerId: PlayerId;
+  name: string;
+  skinId: string;
+  isHost?: boolean;
+}
+
+export type PeerAction =
+  | { type: 'ROLL'; fromPlayerId: PlayerId }
+  | { type: 'BUY_CARD'; fromPlayerId: PlayerId }
+  | { type: 'PLAY_CARD'; fromPlayerId: PlayerId; cardIndex: number }
+  | { type: 'CONFIRM_CARD_TARGET'; fromPlayerId: PlayerId; targetIdx: number }
+  | { type: 'CANCEL_CARD_TARGET'; fromPlayerId: PlayerId }
+  | { type: 'KEEP_DRAWN_CARD'; fromPlayerId: PlayerId; replaceIndex?: number }
+  | { type: 'DISCARD_DRAWN_CARD'; fromPlayerId: PlayerId }
+  | { type: 'QUIZ_COMPLETE'; fromPlayerId: PlayerId; isCorrect: boolean }
+  | { type: 'MYSTERY_CONTINUE'; fromPlayerId: PlayerId }
+  | { type: 'JAIL_ACK'; fromPlayerId: PlayerId }
+  | { type: 'JAIL_ROLL_RESULT'; fromPlayerId: PlayerId; roll: number; escaped: boolean }
+  | { type: 'JAIL_TRY_QUIZ'; fromPlayerId: PlayerId }
+  | { type: 'JAIL_PAY_BAIL'; fromPlayerId: PlayerId };
+
+export interface SyncedGameState {
+  playerCount: PlayerCount;
+  scienceClass: ScienceClassId;
+  phase: GamePhase;
+  players: PlayerState[];
+  currentPlayerIndex: number;
+  turnCount: number;
+  diceValue: number;
+  isRolling: boolean;
+  movingPlayerId: PlayerId | null;
+  hopTick: number;
+  catMood: CatMood;
+  isCatTalking: boolean;
+  catSpeech: string;
+  activeQuiz: QuizQuestion | null;
+  isJailQuiz: boolean;
+  jailTrapTitle: string;
+  activeMystery: MysteryOutcome | null;
+  drawnCard: LabCard | null;
+  pendingCardPlay: {
+    cardIndex: number;
+    card: LabCard;
+  } | null;
+  winnerPlayer: PlayerState | null;
+}
+

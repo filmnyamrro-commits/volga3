@@ -6,12 +6,14 @@ import { ScienceIcon } from './ScienceIcons';
 interface EventModalProps {
   outcome: MysteryOutcome;
   playerName: string;
+  canInteract?: boolean;
   onContinue: () => void;
 }
 
 export const EventModal: React.FC<EventModalProps> = ({
   outcome,
   playerName,
+  canInteract = true,
   onContinue,
 }) => {
   return (
@@ -52,10 +54,15 @@ export const EventModal: React.FC<EventModalProps> = ({
 
         <button
           type="button"
+          disabled={!canInteract}
           onClick={onContinue}
-          className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-amber-500 to-pink-500 text-white font-display text-lg font-bold border-b-4 border-pink-800 hover:brightness-105 active:translate-y-0.5 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
+          className={`w-full min-h-[48px] rounded-2xl font-display text-lg font-bold border-b-4 transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+            canInteract
+              ? 'bg-gradient-to-r from-amber-500 to-pink-500 text-white border-pink-800 hover:brightness-105 active:translate-y-0.5 cursor-pointer'
+              : 'bg-slate-200 text-slate-500 border-slate-300 cursor-not-allowed'
+          }`}
         >
-          Awesome! Continue
+          {canInteract ? 'Awesome! Continue' : `Waiting for ${playerName}...`}
         </button>
       </motion.div>
     </div>
