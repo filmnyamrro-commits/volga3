@@ -55,6 +55,11 @@ class SoundEngine {
     this.playTone(620, 0.075, 'sine', 0.11, 0, 880);
   }
 
+  playChatPop() {
+    this.playTone(740, 0.06, 'sine', 0.075, 0, 980);
+    this.playTone(980, 0.08, 'sine', 0.065, 0.045, 1180);
+  }
+
   playDiceTick(step = 0) {
     const base = 320 + (step % 4) * 55;
     this.playTone(base, 0.045, 'triangle', 0.09, 0, base * 0.72);

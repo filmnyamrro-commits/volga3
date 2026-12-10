@@ -32,6 +32,7 @@ import {
 import {
   CatMood,
   CatSkin,
+  ChatMessage,
   GamePhase,
   LabCard,
   LobbyPeerInfo,
@@ -72,6 +73,7 @@ import { WardrobeModal } from './components/WardrobeModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
 import { LessonSettingsModal } from './components/LessonSettingsModal';
 import { JailModal } from './components/JailModal';
+import { MultiplayerChatPanel } from './components/MultiplayerChatPanel';
 
 const PLAYER_IDS: PlayerId[] = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const PLAYER_COLORS: PlayerColorKey[] = ['purple', 'cyan', 'pink', 'amber', 'sky'];
@@ -216,6 +218,7 @@ export default function App() {
   const [lobbyPeers, setLobbyPeers] = useState<LobbyPeerInfo[]>([]);
   const [lobbyStatus, setLobbyStatus] = useState<'IDLE' | 'CREATING' | 'JOINING' | 'CONNECTED'>('IDLE');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   const hostSessionRef = useRef<HostRoomSession | null>(null);
   const clientSessionRef = useRef<JoinRoomSession | null>(null);
@@ -2090,7 +2093,26 @@ export default function App() {
     setLocalPlayerId(null);
     setLobbyPeers([]);
     setLobbyStatus('IDLE');
+    setChatMessages([]);
     onlineVictoryHandledRef.current = false;
+  }, []);
+
+  const appendChatMessage = useCallback((msg: ChatMessage) => {
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev, msg].slice(-60);
+    });
+    if (!msg.isSystem && msg.senderId !== localPlayerIdRef.current) {
+      soundEngine.playChatPop();
+    }
+  }, []);
+
+  const handleSendChat = useCallback((text: string) => {
+    if (roomRoleRef.current === 'HOST') {
+      hostSessionRef.current?.sendChat(text);
+    } else if (roomRoleRef.current === 'CLIENT') {
+      clientSessionRef.current?.sendChat(text);
+    }
   }, []);
 
   const handleToggleMultiplayerMode = (mode: MultiplayerMode) => {
@@ -2128,6 +2150,7 @@ export default function App() {
         onPeerAction: (action) => {
           peerActionHandlerRef.current(action);
         },
+        onChatMessage: appendChatMessage,
         onPeerDisconnectInGame: (pid, name) => {
           setPlayers((prev) => {
             const next = prev.map((p) =>
@@ -2162,13 +2185,14 @@ export default function App() {
       playerName,
       progressRef.current.equippedSkins.p1 ?? 'lab_classic',
       {
-        onJoined: (pid, code, peers, hostClass) => {
+        onJoined: (pid, code, peers, hostClass, history) => {
           setRoomRole('CLIENT');
           setLocalPlayerId(pid);
           setRoomCode(code);
           setLobbyPeers(peers);
           setScienceClass(hostClass);
           scienceClassRef.current = hostClass;
+          setChatMessages(history);
           setLobbyStatus('CONNECTED');
         },
         onLobbyUpdate: (peers, hostClass) => {
@@ -2176,6 +2200,7 @@ export default function App() {
           setScienceClass(hostClass);
           scienceClassRef.current = hostClass;
         },
+        onChatMessage: appendChatMessage,
         onStartGame: (initialState) => {
           onlineVictoryHandledRef.current = false;
           applySyncedStateFromHost(initialState);
@@ -2697,12 +2722,15 @@ export default function App() {
             lobbyPeers={lobbyPeers}
             lobbyStatus={lobbyStatus}
             lobbyError={lobbyError}
+            chatMessages={chatMessages}
+            localPlayerId={localPlayerId}
             onToggleMultiplayerMode={handleToggleMultiplayerMode}
             onHostCreateRoom={handleHostCreateRoom}
             onJoinRoom={handleJoinRoom}
             onHostClassChange={handleHostClassChange}
             onLeaveOnlineRoom={handleLeaveOnlineRoom}
             onStartOnlineGame={handleStartOnlineGame}
+            onSendChat={handleSendChat}
             onStartNewGame={startNewGame}
             onResumeGame={handleResumeSavedGame}
             onOpenWardrobe={() => {
@@ -2740,6 +2768,16 @@ export default function App() {
                 onPlayCard={handleRequestPlayCard}
                 onBuyCard={handleBuyCard}
               />
+
+              {isOnlineGame && (
+                <MultiplayerChatPanel
+                  variant="sidebar"
+                  messages={chatMessages}
+                  localPlayerId={localPlayerId}
+                  roomCode={roomCode}
+                  onSendMessage={handleSendChat}
+                />
+              )}
 
               <SillyCatCompanion
                 skinId={progress.equippedSkins.p1}

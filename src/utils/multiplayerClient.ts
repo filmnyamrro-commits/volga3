@@ -1,7 +1,9 @@
 import Peer, { DataConnection } from 'peerjs';
 import {
+  ChatMessage,
   LobbyPeerInfo,
   PeerAction,
+  PlayerColorKey,
   PlayerId,
   ScienceClassId,
   SyncedGameState,
@@ -10,6 +12,14 @@ import {
 const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'volga-ssc-';
 const CLIENT_SLOTS: PlayerId[] = ['p2', 'p3', 'p4', 'p5'];
+const PLAYER_COLOR_BY_ID: Record<PlayerId, PlayerColorKey> = {
+  p1: 'purple',
+  p2: 'cyan',
+  p3: 'pink',
+  p4: 'amber',
+  p5: 'sky',
+};
+const MAX_CHAT_HISTORY = 60;
 
 export function generateRoomCode(): string {
   let code = '';
@@ -22,6 +32,7 @@ export function generateRoomCode(): string {
 type ClientToHostPacket =
   | { type: 'JOIN_REQUEST'; name: string; skinId: string }
   | { type: 'UPDATE_SKIN'; skinId: string }
+  | { type: 'CHAT_SEND'; text: string }
   | { type: 'ACTION'; action: PeerAction };
 
 type HostToClientPacket =
@@ -31,6 +42,7 @@ type HostToClientPacket =
       roomCode: string;
       lobbyPeers: LobbyPeerInfo[];
       scienceClass: ScienceClassId;
+      chatHistory: ChatMessage[];
     }
   | { type: 'JOIN_REJECTED'; reason: string }
   | {
@@ -38,6 +50,7 @@ type HostToClientPacket =
       lobbyPeers: LobbyPeerInfo[];
       scienceClass: ScienceClassId;
     }
+  | { type: 'CHAT_MESSAGE'; message: ChatMessage }
   | { type: 'START_GAME'; state: SyncedGameState }
   | { type: 'SYNC_STATE'; state: SyncedGameState }
   | { type: 'HOST_CLOSED'; reason: string };
@@ -46,6 +59,7 @@ export interface HostRoomCallbacks {
   onRoomOpen: (roomCode: string, peers: LobbyPeerInfo[]) => void;
   onLobbyChange: (peers: LobbyPeerInfo[]) => void;
   onPeerAction: (action: PeerAction) => void;
+  onChatMessage: (message: ChatMessage) => void;
   onPeerDisconnectInGame: (playerId: PlayerId, playerName: string) => void;
   onError: (message: string) => void;
 }
@@ -55,6 +69,7 @@ export interface HostRoomSession {
   getPeers: () => LobbyPeerInfo[];
   updateHostProfile: (name: string, skinId: string) => void;
   updateLobbyClass: (scienceClass: ScienceClassId) => void;
+  sendChat: (text: string) => void;
   startGame: (initialState: SyncedGameState) => void;
   broadcastState: (state: SyncedGameState) => void;
   destroy: () => void;
@@ -73,6 +88,8 @@ export function createHostRoom(
 
   let roomCode = generateRoomCode();
   const connections = new Map<string, DataConnection>();
+  let chatHistory: ChatMessage[] = [];
+  let chatSeq = 0;
   let lobbyPeers: LobbyPeerInfo[] = [
     {
       peerId: 'host',
@@ -95,6 +112,24 @@ export function createHostRoom(
         }
       }
     });
+  };
+
+  const emitChat = (senderId: PlayerId, senderName: string, textRaw: string, isSystem = false) => {
+    const cleanText = textRaw.trim().slice(0, 160);
+    if (!cleanText) return;
+    chatSeq += 1;
+    const msg: ChatMessage = {
+      id: `${Date.now()}-${chatSeq}`,
+      senderId,
+      senderName,
+      senderColorKey: PLAYER_COLOR_BY_ID[senderId] ?? 'purple',
+      text: cleanText,
+      timestamp: Date.now(),
+      isSystem,
+    };
+    chatHistory = [...chatHistory, msg].slice(-MAX_CHAT_HISTORY);
+    callbacks.onChatMessage(msg);
+    sendToAll({ type: 'CHAT_MESSAGE', message: msg });
   };
 
   const broadcastLobby = () => {
@@ -168,9 +203,11 @@ export function createHostRoom(
             roomCode,
             lobbyPeers: [...lobbyPeers],
             scienceClass: currentClass,
+            chatHistory: [...chatHistory],
           } satisfies HostToClientPacket);
 
           broadcastLobby();
+          emitChat(slot, cleanName, `${cleanName} joined the room!`, true);
           return;
         }
 
@@ -179,6 +216,13 @@ export function createHostRoom(
             p.peerId === conn.peer ? { ...p, skinId: packet.skinId } : p
           );
           broadcastLobby();
+          return;
+        }
+
+        if (packet.type === 'CHAT_SEND') {
+          const sender = lobbyPeers.find((p) => p.peerId === conn.peer);
+          if (!sender || typeof packet.text !== 'string') return;
+          emitChat(sender.playerId, sender.name, packet.text, false);
           return;
         }
 
@@ -196,6 +240,7 @@ export function createHostRoom(
         const departed = lobbyPeers.find((p) => p.peerId === conn.peer);
         if (!departed) return;
         lobbyPeers = lobbyPeers.filter((p) => p.peerId !== conn.peer);
+        emitChat(departed.playerId, departed.name, `${departed.name} left the room.`, true);
         if (started) {
           callbacks.onPeerDisconnectInGame(departed.playerId, departed.name);
         } else {
@@ -247,6 +292,11 @@ export function createHostRoom(
       currentClass = scienceClass;
       if (!started) broadcastLobby();
     },
+    sendChat: (text: string) => {
+      if (destroyed) return;
+      const hostPeer = lobbyPeers.find((p) => p.isHost);
+      emitChat('p1', hostPeer?.name ?? 'Player 1', text, false);
+    },
     startGame: (initialState: SyncedGameState) => {
       started = true;
       sendToAll({ type: 'START_GAME', state: initialState });
@@ -283,9 +333,11 @@ export interface JoinRoomCallbacks {
     playerId: PlayerId,
     roomCode: string,
     peers: LobbyPeerInfo[],
-    scienceClass: ScienceClassId
+    scienceClass: ScienceClassId,
+    chatHistory: ChatMessage[]
   ) => void;
   onLobbyUpdate: (peers: LobbyPeerInfo[], scienceClass: ScienceClassId) => void;
+  onChatMessage: (message: ChatMessage) => void;
   onStartGame: (state: SyncedGameState) => void;
   onSyncState: (state: SyncedGameState) => void;
   onError: (message: string) => void;
@@ -294,6 +346,7 @@ export interface JoinRoomCallbacks {
 
 export interface JoinRoomSession {
   sendAction: (action: PeerAction) => void;
+  sendChat: (text: string) => void;
   updateSkin: (skinId: string) => void;
   destroy: () => void;
 }
@@ -361,7 +414,8 @@ export function joinHostRoom(
           packet.playerId,
           packet.roomCode,
           packet.lobbyPeers,
-          packet.scienceClass
+          packet.scienceClass,
+          Array.isArray(packet.chatHistory) ? packet.chatHistory : []
         );
         return;
       }
@@ -375,6 +429,11 @@ export function joinHostRoom(
 
       if (packet.type === 'LOBBY_UPDATE') {
         callbacks.onLobbyUpdate(packet.lobbyPeers, packet.scienceClass);
+        return;
+      }
+
+      if (packet.type === 'CHAT_MESSAGE') {
+        callbacks.onChatMessage(packet.message);
         return;
       }
 
@@ -431,6 +490,12 @@ export function joinHostRoom(
     sendAction: (action: PeerAction) => {
       if (conn && conn.open && !destroyed) {
         conn.send({ type: 'ACTION', action } satisfies ClientToHostPacket);
+      }
+    },
+    sendChat: (text: string) => {
+      const cleanText = text.trim().slice(0, 160);
+      if (conn && conn.open && !destroyed && cleanText) {
+        conn.send({ type: 'CHAT_SEND', text: cleanText } satisfies ClientToHostPacket);
       }
     },
     updateSkin: (skinId: string) => {

@@ -255,3 +255,14 @@ export interface SyncedGameState {
   winnerPlayer: PlayerState | null;
 }
 
+export interface ChatMessage {
+  id: string;
+  senderId: PlayerId;
+  senderName: string;
+  senderColorKey: PlayerColorKey;
+  text: string;
+  timestamp: number;
+  isSystem?: boolean;
+}
+
+

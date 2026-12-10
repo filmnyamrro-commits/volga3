@@ -18,14 +18,17 @@ import {
 } from 'lucide-react';
 import { SCIENCE_CLASSES } from '../data/gameData';
 import {
+  ChatMessage,
   LobbyPeerInfo,
   MultiplayerMode,
   PlayerCount,
+  PlayerId,
   RoomRole,
   SavedGameSnapshot,
   ScienceClassId,
 } from '../types/game';
 import { SillyCatAvatar } from './SillyCatAvatar';
+import { MultiplayerChatPanel } from './MultiplayerChatPanel';
 
 interface TitleScreenProps {
   equippedSkinId: string;
@@ -40,12 +43,15 @@ interface TitleScreenProps {
   lobbyPeers: LobbyPeerInfo[];
   lobbyStatus: 'IDLE' | 'CREATING' | 'JOINING' | 'CONNECTED';
   lobbyError: string | null;
+  chatMessages: ChatMessage[];
+  localPlayerId: PlayerId | null;
   onToggleMultiplayerMode: (mode: MultiplayerMode) => void;
   onHostCreateRoom: (playerName: string, scienceClass: ScienceClassId) => void;
   onJoinRoom: (roomCode: string, playerName: string) => void;
   onHostClassChange: (scienceClass: ScienceClassId) => void;
   onLeaveOnlineRoom: () => void;
   onStartOnlineGame: (scienceClass: ScienceClassId) => void;
+  onSendChat: (text: string) => void;
   onStartNewGame: (playerCount: PlayerCount, scienceClass: ScienceClassId) => void;
   onResumeGame: () => void;
   onOpenWardrobe: () => void;
@@ -72,12 +78,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   lobbyPeers,
   lobbyStatus,
   lobbyError,
+  chatMessages,
+  localPlayerId,
   onToggleMultiplayerMode,
   onHostCreateRoom,
   onJoinRoom,
   onHostClassChange,
   onLeaveOnlineRoom,
   onStartOnlineGame,
+  onSendChat,
   onStartNewGame,
   onResumeGame,
   onOpenWardrobe,
@@ -517,6 +526,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       Lesson Selected by Host: {SCIENCE_CLASSES.find((c) => c.id === initialClass)?.name ?? activeLesson.name}
                     </div>
                   )}
+
+                  {/* Connected Room Chat */}
+                  <MultiplayerChatPanel
+                    variant="lobby"
+                    messages={chatMessages}
+                    localPlayerId={localPlayerId}
+                    roomCode={roomCode}
+                    onSendMessage={onSendChat}
+                  />
 
                   {/* Launch / Waiting Footer */}
                   <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
